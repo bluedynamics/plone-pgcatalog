@@ -15,6 +15,8 @@ from plone.pgcatalog.columns import IndexType
 from plone.pgcatalog.columns import resolve_date_bound as _resolve_date_bound
 from plone.pgcatalog.columns import validate_identifier
 from plone.pgcatalog.utils import get_current_language
+from Products.ZCTextIndex.ParseTree import ParseError
+from Products.ZCTextIndex.QueryParser import QueryParser
 from psycopg.types.json import Json
 from typing import ClassVar
 
@@ -53,8 +55,8 @@ _MAX_OFFSET = 1000000
 # Maximum search text length (characters) to prevent resource exhaustion.
 _MAX_SEARCH_LENGTH = 1000
 
-# Maximum number of terms a glob search is expanded into, and of text search
-# configurations a tsquery is OR-ed over.  The generated tsquery grows with
+# Maximum number of terms a text query is translated into, and of text search
+# configurations each term is OR-ed over.  The generated tsquery grows with
 # terms x configurations, so both are bounded (DoS prevention).
 _MAX_SEARCH_TERMS = 32
 _MAX_SEARCH_LANGS = 4
@@ -123,38 +125,185 @@ def language_codes(value):
     return codes[:_MAX_SEARCH_LANGS]
 
 
-def parse_search_terms(text):
-    """Split a ZCTextIndex-style query into ``(term, is_prefix)`` pairs.
+class _TextQueryLexicon:
+    """The two lexicon methods ZCTextIndex's ``QueryParser`` calls.
 
-    ZCTextIndex reads a trailing ``*`` as a prefix glob.  A leading ``*``
-    (suffix glob) has no tsquery equivalent and is dropped, as before.
+    PostgreSQL splits, stems and filters the words, so an unquoted atom
+    stays one word, exactly as ``plainto_tsquery`` received it before.
+    Only a quoted atom is split, into the words of a phrase.  A word
+    without a letter or digit, such as the ``"("`` that
+    ``munge_search_term`` quotes or a bare ``*``, is ignored the way a
+    lexicon ignores a stop word.  A leading ``*`` (suffix glob) has no
+    tsquery equivalent and is dropped.
     """
+
+    def parseTerms(self, term):
+        term = term.removeprefix("-")
+        quoted = len(term) > 1 and term[0] == term[-1] == '"'
+        words = term[1:-1].split() if quoted else [term]
+        words = [word.lstrip("*") for word in words]
+        return [word for word in words if any(char.isalnum() for char in word)]
+
+    def isGlob(self, word):
+        return word.endswith("*")
+
+
+def _prune_text_query(node, budget):
+    """Turn a ZCTextIndex parse tree into tuples, keeping *budget* leaves.
+
+    Leaves are counted in tree order.  The parser puts the positive terms
+    of an ``AND`` before the negated ones, so a capped tree still has a
+    positive term wherever it keeps a negated one.
+    """
+    kind = node.nodeType()
+    if kind == "NOT":
+        child = _prune_text_query(node.getValue(), budget)
+        return None if child is None else ("NOT", child)
+    if kind in ("AND", "OR"):
+        children = [_prune_text_query(child, budget) for child in node.getValue()]
+        children = [child for child in children if child is not None]
+        if not children or all(child[0] == "NOT" for child in children):
+            return None
+        return children[0] if len(children) == 1 else (kind, children)
+    if budget[0] <= 0:
+        return None
+    budget[0] -= 1
+    if kind == "PHRASE":
+        return ("PHRASE", " ".join(node.getValue()))
+    if kind == "GLOB":
+        return ("PREFIX", node.getValue().rstrip("*"))
+    return ("WORD", node.getValue())
+
+
+def parse_text_query(text):
+    """Parse ZCTextIndex query syntax into a tree of tuples.
+
+    The grammar is ZCTextIndex's own, parsed by its ``QueryParser``:
+    ``AND``, ``OR`` and ``NOT`` in any case, a leading ``-`` for ``NOT``,
+    parentheses, quoted phrases, a trailing ``*`` for a prefix match, and
+    adjacent terms joined by an implicit ``AND``.
+
+    Inner nodes are ``("AND", [nodes])``, ``("OR", [nodes])`` and
+    ``("NOT", node)``.  Leaves are ``("WORD", word)``, ``("PHRASE",
+    "word word")`` and ``("PREFIX", word)``.  At most
+    ``_MAX_SEARCH_TERMS`` leaves are kept.
+
+    Raises:
+        ParseError: for every query ZCTextIndex rejects as well, such as
+            ``foo AND``, ``NOT foo``, ``-foo`` alone, an unbalanced
+            parenthesis or a query without a single word.
+    """
+    tree = QueryParser(_TextQueryLexicon()).parseQuery(_bool_to_lower_str(text))
+    pruned = _prune_text_query(tree, [_MAX_SEARCH_TERMS])
+    if pruned is None:  # the parser already rejects queries without a word
+        raise ParseError(f"Query contains no search term: {text!r}")
+    return pruned
+
+
+def parse_search_terms(text):
+    """Return the positive ``(term, is_prefix)`` pairs of a text query.
+
+    Operators and negated terms are left out, and a phrase is one term.
+    The BM25 backend ranks on these words, because its tokenizer knows
+    neither operators nor prefix syntax.
+    """
+    if not text:
+        return []
     terms = []
-    for token in _bool_to_lower_str(text).split():
-        term = token.strip("*")
-        if not term:
-            continue
-        terms.append((term, token.endswith("*")))
-        if len(terms) >= _MAX_SEARCH_TERMS:
-            break
+    nodes = [parse_text_query(text)]
+    while nodes:
+        node = nodes.pop(0)
+        if node[0] in ("AND", "OR"):
+            nodes[:0] = node[1]
+        elif node[0] != "NOT":
+            terms.append((node[1], node[0] == "PREFIX"))
     return terms
+
+
+# tsquery constructor per leaf kind of :func:`parse_text_query`.
+_TSQUERY_FUNCTIONS = {
+    "WORD": "plainto_tsquery",
+    "PHRASE": "phraseto_tsquery",
+    "PREFIX": "to_tsquery",
+}
+
+
+def _tsquery_prefix_operand(word):
+    """Quote *word* as a tsquery prefix operand, ``'word':*``.
+
+    ``to_tsquery`` is the only constructor that can express a prefix
+    match, but it parses its argument as tsquery syntax.  Inside quotes
+    the syntax knows only two escapes: a doubled quote and a backslash.
+    SQL ``quote_literal()`` cannot be used for this, because it returns
+    ``E'...'`` for input with a backslash and ``to_tsquery`` reads the
+    ``E`` as a word.
+    """
+    escaped = word.replace("\\", "\\\\").replace("'", "''")
+    return f"'{escaped}':*"
+
+
+def _bind_text_query(node, pname_func, params):
+    """Replace each leaf with ``("LEAF", function, param name)``."""
+    kind = node[0]
+    if kind == "NOT":
+        return ("NOT", _bind_text_query(node[1], pname_func, params))
+    if kind in ("AND", "OR"):
+        return (kind, [_bind_text_query(n, pname_func, params) for n in node[1]])
+    p_term = pname_func("term")
+    params[p_term] = _tsquery_prefix_operand(node[1]) if kind == "PREFIX" else node[1]
+    return ("LEAF", _TSQUERY_FUNCTIONS[kind], p_term)
+
+
+def _render_tsquery(node, configs, drop_stop_words):
+    """Render a bound tree as one SQL tsquery expression.
+
+    Every leaf is OR-ed over all *configs*.  With *drop_stop_words*, a
+    leaf that one of the language configurations (all but the trailing
+    ``'simple'``) reduces to nothing is a stop word and becomes the empty
+    tsquery, which ``&&``, ``||`` and ``!!`` ignore.
+    """
+    kind = node[0]
+    if kind == "LEAF":
+        _, function, p_term = node
+        variants = [f"{function}({config}, %({p_term})s)" for config in configs]
+        expr = "(" + " || ".join(variants) + ")"
+        if drop_stop_words and len(variants) > 1:
+            stop = " OR ".join(f"numnode({v}) = 0" for v in variants[:-1])
+            expr = f"(CASE WHEN {stop} THEN ''::tsquery ELSE {expr} END)"
+        return expr
+    if kind == "NOT":
+        return f"(!! {_render_tsquery(node[1], configs, drop_stop_words)})"
+    operator = " && " if kind == "AND" else " || "
+    return (
+        "("
+        + operator.join(_render_tsquery(n, configs, drop_stop_words) for n in node[1])
+        + ")"
+    )
 
 
 def build_tsquery_sql(query_val, lang_codes, pname_func, params):
     """Build the tsquery SQL expression for a ZCTextIndex-style query.
 
-    The expression is OR-ed over every text search configuration in play.
-    ``'simple'`` is always one of them: Title and Description are indexed
-    with it (weights A and B) while the body text uses the document's own
-    language configuration (weight D), so a tsquery built for a single
-    configuration can never match both halves of the weighted vector.
-    OR-ing them folds into one tsquery and still uses the GIN index.
+    The query is parsed with ZCTextIndex's grammar (:func:`parse_text_query`)
+    and rebuilt from the tsquery operators ``&&``, ``||`` and ``!!``.
+    Words go through ``plainto_tsquery``, phrases through
+    ``phraseto_tsquery`` and prefix globs through ``to_tsquery`` (#226),
+    so the result is one tsquery and still uses the GIN index.
 
-    Terms carrying a trailing ``*`` need ``to_tsquery``, the only variant
-    that can express a prefix match — ``plainto_tsquery`` discards the
-    ``*`` as punctuation (#226).  Each lexeme is wrapped in SQL
-    ``quote_literal()`` so PostgreSQL does the escaping and raw user input
-    never reaches the tsquery parser.
+    Each term is OR-ed over every text search configuration in play, not
+    the query as a whole (#298).  ``'simple'`` is always one of them:
+    Title and Description are indexed with it (weights A and B) while the
+    body text uses the document's own language configuration (weight D).
+    Only per term can a word from the Title and a word from the body match
+    together, and only per term does ``NOT`` exclude both forms of a word.
+
+    ``'simple'`` keeps stop words that the language configurations drop,
+    and the stemmed body never contains them.  A term that a language
+    configuration of the query drops is therefore dropped as a whole, as a
+    ZCTextIndex lexicon drops stop words.  If that leaves no positive term,
+    the query falls back to the tree without dropping, so a lone stop word,
+    or its prefix while the user is still typing, keeps matching through
+    ``'simple'``.
 
     Args:
         query_val: the search text
@@ -164,7 +313,12 @@ def build_tsquery_sql(query_val, lang_codes, pname_func, params):
 
     Returns:
         a SQL expression of type ``tsquery``
+
+    Raises:
+        ParseError: for query syntax ZCTextIndex rejects as well
     """
+    tree = _bind_text_query(parse_text_query(query_val), pname_func, params)
+
     configs = []
     for code in lang_codes:
         p_lang = pname_func("lang")
@@ -172,25 +326,19 @@ def build_tsquery_sql(query_val, lang_codes, pname_func, params):
         configs.append(f"pgcatalog_lang_to_regconfig(%({p_lang})s)::regconfig")
     configs.append("'simple'::regconfig")
 
-    terms = parse_search_terms(query_val)
-    if any(is_prefix for _, is_prefix in terms):
-        lexemes = []
-        for term, is_prefix in terms:
-            p_term = pname_func("term")
-            params[p_term] = term
-            suffix = " || ':*'" if is_prefix else ""
-            lexemes.append(f"quote_literal(%({p_term})s){suffix}")
-        # ZCTextIndex ANDs the terms of a glob query.
-        expr = " || ' & ' || ".join(lexemes)
-        parts = [f"to_tsquery({config}, {expr})" for config in configs]
-    else:
-        # No glob: plainto_tsquery needs no escaping and keeps the existing
-        # stop word and punctuation handling untouched.
-        p_text = pname_func("text")
-        params[p_text] = _bool_to_lower_str(query_val)
-        parts = [f"plainto_tsquery({config}, %({p_text})s)" for config in configs]
-
-    return "(" + " || ".join(parts) + ")"
+    unfiltered = _render_tsquery(tree, configs, drop_stop_words=False)
+    if len(configs) == 1:
+        return unfiltered
+    filtered = _render_tsquery(tree, configs, drop_stop_words=True)
+    # querytree() is '' for an empty tsquery and 'T' for one without a
+    # positive term, which no index can answer.  The scalar subquery is an
+    # InitPlan, evaluated once per execution: the text-to-regconfig cast is
+    # only STABLE, so PostgreSQL does not fold the expression to a constant
+    # and would otherwise rebuild it for every row it rechecks or ranks.
+    return (
+        f"(SELECT CASE WHEN querytree({filtered}) NOT IN ('', 'T') "
+        f"THEN {filtered} ELSE {unfiltered} END)"
+    )
 
 
 #: Plone-native indexes with dedicated pgcatalog handling that isn't

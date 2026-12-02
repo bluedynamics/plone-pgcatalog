@@ -5,9 +5,12 @@ from datetime import UTC
 from plone.pgcatalog.query import _bool_to_lower_str
 from plone.pgcatalog.query import _MAX_SEARCH_LANGS
 from plone.pgcatalog.query import _MAX_SEARCH_TERMS
+from plone.pgcatalog.query import _tsquery_prefix_operand
 from plone.pgcatalog.query import build_query
 from plone.pgcatalog.query import language_codes
 from plone.pgcatalog.query import parse_search_terms
+from plone.pgcatalog.query import parse_text_query
+from Products.ZCTextIndex.ParseTree import ParseError
 from psycopg.types.json import Json
 from unittest import mock
 
@@ -1704,9 +1707,33 @@ class TestParseSearchTerms:
     def test_surrounding_globs_keep_the_prefix_match(self):
         assert parse_search_terms("*foo*") == [("foo", True)]
 
-    def test_bare_globs_are_dropped(self):
-        assert parse_search_terms("**") == []
-        assert parse_search_terms("*") == []
+    def test_bare_globs_are_no_search_term(self):
+        """ZCTextIndex rejects a query without a single word."""
+        with pytest.raises(ParseError):
+            parse_search_terms("**")
+        with pytest.raises(ParseError):
+            parse_search_terms("*")
+
+    def test_operators_are_not_terms(self):
+        assert parse_search_terms("staufer AND regiert*") == [
+            ("staufer", False),
+            ("regiert", True),
+        ]
+        assert parse_search_terms("burgen or kloester") == [
+            ("burgen", False),
+            ("kloester", False),
+        ]
+
+    def test_negated_terms_are_left_out(self):
+        assert parse_search_terms("staufer -welfen AND NOT burgen") == [
+            ("staufer", False)
+        ]
+
+    def test_phrase_is_one_term(self):
+        assert parse_search_terms('"ham and eggs" toast') == [
+            ("ham and eggs", False),
+            ("toast", False),
+        ]
 
     def test_empty(self):
         assert parse_search_terms("") == []
@@ -1717,6 +1744,104 @@ class TestParseSearchTerms:
     def test_capped(self):
         many = " ".join(f"term{i}" for i in range(_MAX_SEARCH_TERMS + 10))
         assert len(parse_search_terms(many)) == _MAX_SEARCH_TERMS
+
+
+class TestParseTextQuery:
+    """ZCTextIndex query syntax, parsed by ZCTextIndex's own parser (#298)."""
+
+    def test_munge_output(self):
+        """What plone.base's munge_search_term sends for 'staufer regiert'."""
+        assert parse_text_query("staufer* AND regiert*") == (
+            "AND",
+            [("PREFIX", "staufer"), ("PREFIX", "regiert")],
+        )
+
+    def test_munge_quoted_operator_word_is_a_word(self):
+        assert parse_text_query('rock* AND "and" AND roll*') == (
+            "AND",
+            [("PREFIX", "rock"), ("WORD", "and"), ("PREFIX", "roll")],
+        )
+
+    def test_munge_quoted_parentheses_are_ignored(self):
+        assert parse_text_query('foo"("bar")"*') == (
+            "AND",
+            [("WORD", "foo"), ("WORD", "bar")],
+        )
+
+    def test_operators_in_any_case(self):
+        assert parse_text_query("a and b") == parse_text_query("a AND b")
+        assert parse_text_query("a or b") == ("OR", [("WORD", "a"), ("WORD", "b")])
+
+    def test_adjacent_terms_are_anded(self):
+        assert parse_text_query("a b") == ("AND", [("WORD", "a"), ("WORD", "b")])
+
+    def test_not_and_minus(self):
+        expected = ("AND", [("WORD", "a"), ("NOT", ("WORD", "b"))])
+        assert parse_text_query("a AND NOT b") == expected
+        assert parse_text_query("a -b") == expected
+
+    def test_negated_terms_come_last(self):
+        assert parse_text_query("a -b c") == (
+            "AND",
+            [("WORD", "a"), ("WORD", "c"), ("NOT", ("WORD", "b"))],
+        )
+
+    def test_parentheses(self):
+        assert parse_text_query("a AND (b OR c)") == (
+            "AND",
+            [("WORD", "a"), ("OR", [("WORD", "b"), ("WORD", "c")])],
+        )
+
+    def test_quoted_phrase(self):
+        assert parse_text_query('"ham and eggs"') == ("PHRASE", "ham and eggs")
+
+    def test_negated_phrase(self):
+        assert parse_text_query('toast -"ham and eggs"') == (
+            "AND",
+            [("WORD", "toast"), ("NOT", ("PHRASE", "ham and eggs"))],
+        )
+
+    def test_unquoted_punctuation_stays_one_word(self):
+        """PostgreSQL splits 'foo-bar' itself, as plainto_tsquery did before."""
+        assert parse_text_query("foo-bar") == ("WORD", "foo-bar")
+        assert parse_text_query("foo-bar*") == ("PREFIX", "foo-bar")
+
+    def test_leading_glob_is_dropped(self):
+        assert parse_text_query("*foo") == ("WORD", "foo")
+        assert parse_text_query("*foo*") == ("PREFIX", "foo")
+
+    @pytest.mark.parametrize(
+        "text",
+        ["-a", "NOT a", "a AND", "a OR NOT b", "(a", "a)", "and", "*", "  "],
+    )
+    def test_rejected_like_zctextindex(self, text):
+        with pytest.raises(ParseError):
+            parse_text_query(text)
+
+    def test_capped_in_tree_order(self):
+        many = " ".join(f"t{i}" for i in range(_MAX_SEARCH_TERMS + 5))
+        tree = parse_text_query(many + " -excluded")
+        assert tree[0] == "AND"
+        assert len(tree[1]) == _MAX_SEARCH_TERMS
+        assert ("NOT", ("WORD", "excluded")) not in tree[1]
+
+    def test_cap_never_keeps_a_lone_negation(self):
+        """The budget runs out after 'y', so '(y -z)' shrinks to 'y'."""
+        many = " ".join(f"t{i}" for i in range(_MAX_SEARCH_TERMS - 1))
+        tree = parse_text_query(f"{many} OR (y -z)")
+        assert tree[0] == "OR"
+        assert tree[1][1] == ("WORD", "y")
+
+
+class TestTsqueryPrefixOperand:
+    def test_plain(self):
+        assert _tsquery_prefix_operand("archit") == "'archit':*"
+
+    def test_quote_is_doubled(self):
+        assert _tsquery_prefix_operand("o'brie") == "'o''brie':*"
+
+    def test_backslash_is_doubled(self):
+        assert _tsquery_prefix_operand("foo\\bar") == "'foo\\\\bar':*"
 
 
 # ---------------------------------------------------------------------------

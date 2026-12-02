@@ -5,8 +5,18 @@ Tests multilingual text search, ranking, and edge cases.
 
 from plone.pgcatalog.indexing import catalog_object
 from plone.pgcatalog.query import _execute_query as execute_query
+from plone.pgcatalog.query import build_query
+from Products.ZCTextIndex.ParseTree import ParseError
 from tests.conftest import insert_object
 from tests.conftest import query_zoids as _query_zoids
+
+import pytest
+
+
+try:
+    from plone.base.utils import munge_search_term
+except ImportError:  # Plone 6.1 keeps a copy in each caller
+    from Products.CMFPlone.browser.search import munge_search_term
 
 
 # ---------------------------------------------------------------------------
@@ -823,19 +833,18 @@ class TestPrefixGlobSearch:
         _german_doc(conn, 926, "Irgendein Titel", "Architektur und Baukunst")
         conn.commit()
 
-        for text in (
-            "foo (bar*",
-            "foo)*",
-            "a & b | !c*",
-            "quo:vadis*",
-            "'*",
-            "!*",
-            "*",
-        ):
+        for text in ("a & b | !c*", "quo:vadis*", "it's'*", "back\\slash*"):
             # No SQL error, and nothing matches these.
             assert (
                 _query_zoids(conn, {"SearchableText": text, "Language": ["de"]}) == []
             )
+
+    def test_glob_with_invalid_zctextindex_syntax(self, pg_conn_with_catalog):
+        """ZCTextIndex rejects these too: unbalanced parentheses, no word."""
+        conn = pg_conn_with_catalog
+        for text in ("foo (bar*", "foo)*", "'*", "!*", "*"):
+            with pytest.raises(ParseError):
+                _query_zoids(conn, {"SearchableText": text, "Language": ["de"]})
 
     def test_glob_on_apostrophe_term_is_safe(self, pg_conn_with_catalog):
         conn = pg_conn_with_catalog
@@ -879,3 +888,228 @@ class TestPrefixGlobSearch:
         conn.commit()
 
         assert _query_zoids(conn, {"Description": "bauku*"}) == [929]
+
+
+# ---------------------------------------------------------------------------
+# ZCTextIndex query syntax: operators, phrases, configurations per term (#298)
+# ---------------------------------------------------------------------------
+
+
+def _english_doc(conn, zoid, title, body):
+    """Catalog a document indexed with the 'english' text search config."""
+    insert_object(conn, zoid=zoid)
+    catalog_object(
+        conn,
+        zoid=zoid,
+        path=f"/plone/en/doc{zoid}",
+        idx={"portal_type": "Document", "Language": "en", "Title": title},
+        searchable_text=body,
+        language="english",
+    )
+
+
+def _de(conn, text):
+    return _query_zoids(conn, {"SearchableText": text, "Language": "de"})
+
+
+class TestMungedSearchTerms:
+    """Plone joins the terms with ``AND`` before they reach the catalog.
+
+    ``munge_search_term`` is what Plone's search page and plone.app.querystring
+    (Collections, ``@querystring-search``) send.  The ``AND`` is a ZCTextIndex
+    operator, not a word: searched as one, it is a required lexeme in every
+    configuration that does not drop it as a stop word (#298).
+    """
+
+    def test_multi_word_search_on_german_site(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 940, "Irgendein Titel", "Die Staufer regierten lange")
+        conn.commit()
+
+        assert _de(conn, munge_search_term("staufer regiert")) == [940]
+
+    def test_multi_word_search_without_glob(self, pg_conn_with_catalog):
+        """A query ending in a quote gets no ``*`` and takes the plain path."""
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 941, "Irgendein Titel", "Die Staufer regierten lange")
+        conn.commit()
+
+        assert _de(conn, munge_search_term('staufer "regierten lange"')) == [941]
+
+    def test_quoted_operator_word_is_searched_as_a_word(self, pg_conn_with_catalog):
+        """munge quotes a literal 'and' so ZCTextIndex reads it as a word."""
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 942, "Irgendein Titel", "Rock and Roll im Wandel")
+        _german_doc(conn, 943, "Irgendein Titel", "Rock im Wandel, Roll")
+        conn.commit()
+
+        assert _de(conn, munge_search_term("rock and roll")) == [942]
+
+    def test_title_multi_word_search(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        insert_object(conn, zoid=944)
+        catalog_object(
+            conn,
+            zoid=944,
+            path="/plone/doc944",
+            idx={"portal_type": "Document", "Title": "Staufer und Burgen"},
+        )
+        conn.commit()
+
+        assert _query_zoids(conn, {"Title": "staufer AND burgen"}) == [944]
+
+
+class TestConfigurationsPerTerm:
+    """Each term is OR-ed over ``simple`` and the language configurations.
+
+    Title and Description are stored with ``simple``, the body stemmed.  OR-ing
+    the configurations over the whole query instead requires every term to
+    match in the same configuration, so a title-only word and a body-only word
+    never match together (#298).
+    """
+
+    def test_title_word_and_body_word(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 950, "Die Staufer", "Sie regierten lange im Reich")
+        conn.commit()
+
+        assert _de(conn, "staufer regierten") == [950]
+
+    def test_negated_body_word_excludes_the_document(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 951, "Die Staufer", "Sie regierten lange im Reich")
+        _german_doc(conn, 952, "Die Staufer", "Sie bauten Burgen")
+        conn.commit()
+
+        assert _de(conn, "staufer -regierten") == [952]
+
+    def test_english_stop_word_stays_optional(self, pg_conn_with_catalog):
+        """'the' is dropped by 'english'; 'simple' must not make it required."""
+        conn = pg_conn_with_catalog
+        _english_doc(conn, 953, "Beatles biography", "This is the story of the band")
+        conn.commit()
+
+        zoids = _query_zoids(
+            conn, {"SearchableText": munge_search_term("the beatles"), "Language": "en"}
+        )
+        assert zoids == [953]
+
+    def test_german_stop_word_stays_optional(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 954, "Irgendein Titel", "Sie regierten lange im Reich")
+        conn.commit()
+
+        assert _de(conn, "die regierten") == [954]
+
+    def test_lone_stop_word_prefix_still_matches(self, pg_conn_with_catalog):
+        """Live search sends 'über*' while the user is typing 'Überblick'."""
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 955, "Überblick der Staufer", "Sie regierten lange")
+        conn.commit()
+
+        assert _de(conn, munge_search_term("über")) == [955]
+
+
+class TestZCTextIndexOperators:
+    """ZCTextIndex query syntax is translated, not searched for (#298)."""
+
+    def test_and(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 960, "Irgendein Titel", "Die Staufer bauten Burgen")
+        _german_doc(conn, 961, "Irgendein Titel", "Die Staufer regierten")
+        conn.commit()
+
+        assert _de(conn, "staufer AND burgen") == [960]
+        assert _de(conn, "staufer and burgen") == [960]
+
+    def test_or(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 962, "Irgendein Titel", "Burgen am Rhein")
+        _german_doc(conn, 963, "Irgendein Titel", "Kloester am Rhein")
+        _german_doc(conn, 964, "Irgendein Titel", "Felder am Rhein")
+        conn.commit()
+
+        assert _de(conn, "burgen OR kloester") == [962, 963]
+
+    def test_not(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 965, "Irgendein Titel", "Die Staufer bauten Burgen")
+        _german_doc(conn, 966, "Irgendein Titel", "Die Staufer regierten")
+        conn.commit()
+
+        assert _de(conn, "staufer AND NOT burgen") == [966]
+        assert _de(conn, "staufer -burgen") == [966]
+
+    def test_parentheses(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 967, "Irgendein Titel", "Staufer und Burgen")
+        _german_doc(conn, 968, "Irgendein Titel", "Staufer und Kloester")
+        _german_doc(conn, 969, "Irgendein Titel", "Welfen und Burgen")
+        conn.commit()
+
+        assert _de(conn, "staufer AND (burgen OR kloester)") == [967, 968]
+
+    def test_quoted_phrase_keeps_word_order(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 970, "Irgendein Titel", "Die Staufer regierten lange")
+        _german_doc(conn, 971, "Irgendein Titel", "Lange regierten die Staufer")
+        conn.commit()
+
+        assert _de(conn, munge_search_term('"staufer regierten"')) == [970]
+
+    def test_phrase_with_operator_word(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _english_doc(conn, 972, "Breakfast", "We had ham and eggs")
+        _english_doc(conn, 973, "Breakfast", "We had eggs and ham")
+        conn.commit()
+
+        zoids = _query_zoids(
+            conn, {"SearchableText": '"ham and eggs"', "Language": "en"}
+        )
+        assert zoids == [972]
+
+    def test_glob_with_backslash(self, pg_conn_with_catalog):
+        """quote_literal() gave E'...', and to_tsquery read the E as a word."""
+        conn = pg_conn_with_catalog
+        insert_object(conn, zoid=974)
+        catalog_object(
+            conn,
+            zoid=974,
+            path="/plone/doc974",
+            idx={"portal_type": "Document"},
+            searchable_text="foo bar baz",
+        )
+        conn.commit()
+
+        assert _query_zoids(conn, {"SearchableText": "foo\\bar*"}) == [974]
+
+    @pytest.mark.parametrize(
+        "text",
+        ["-burgen", "NOT burgen", "staufer AND", "(staufer", "staufer)", "and", "*"],
+    )
+    def test_invalid_syntax_raises_parse_error(self, pg_conn_with_catalog, text):
+        """ZCatalog raises ParseError; Plone's search views catch it."""
+        with pytest.raises(ParseError):
+            _de(pg_conn_with_catalog, text)
+
+
+class TestTsqueryEvaluatedOnce:
+    """The language half cannot be folded to a constant (#298).
+
+    ``pgcatalog_lang_to_regconfig(...)::regconfig`` casts text to regconfig,
+    which is only STABLE.  Inline, PostgreSQL rebuilds the tsquery for every
+    row it rechecks or ranks; as a scalar subquery it is one InitPlan.
+    """
+
+    def test_language_query_is_an_initplan(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        qr = build_query({"SearchableText": "staufer regierten", "Language": "de"})
+        sql = (
+            f"EXPLAIN (COSTS OFF) SELECT zoid FROM object_state "
+            f"WHERE {qr['where']} ORDER BY {qr['order_by']}"
+        )
+        with conn.cursor() as cur:
+            cur.execute(sql, qr["params"])
+            plan = "\n".join(row["QUERY PLAN"] for row in cur.fetchall())
+        assert "InitPlan" in plan
+        assert "plainto_tsquery" not in plan

@@ -149,6 +149,9 @@ catalog(SearchableText="Katzen", Language=["de", "de-at"])
 # A trailing '*' is a prefix glob, as in ZCTextIndex
 catalog(SearchableText="architek*")
 
+# ZCTextIndex operators, phrases, and grouping
+catalog(SearchableText='staufer -welfen AND (burgen OR "freie reichsstadt")')
+
 # Title: word-level match (uses 'simple' regconfig)
 catalog(Title="Quick Fox")
 
@@ -159,13 +162,28 @@ catalog(Description="introduction")
 `Language` accepts a string, a list, a tuple, or a record with a `query` key.
 Each entry is reduced to its language root, so `de-at` and `de` select the same
 text search configuration.
-The tsquery is OR-ed across those configurations and `simple`.
+Each search term is OR-ed across those configurations and `simple`.
 At most four distinct configurations are used.
 
-A term ending in `*` matches by prefix, on `SearchableText`, `Title`,
-`Description`, and addon `ZCTextIndex` fields alike.
-Terms are combined with AND.
+The search text follows the ZCTextIndex query syntax on `SearchableText`, `Title`, `Description`, and addon `ZCTextIndex` fields alike:
+
+| Syntax | Matches |
+|---|---|
+| `a b`, `a AND b` | both terms |
+| `a OR b` | either term |
+| `a AND NOT b`, `a -b` | `a` without `b` |
+| `a AND (b OR c)` | grouped terms |
+| `"a b"` | the words as a phrase, in this order |
+| `a*` | words starting with `a` |
+
+Operators match in any case.
+A quoted operator, such as `"and"`, is a word.
 A leading `*` has no equivalent in PostgreSQL text search and is ignored.
+At most 32 terms are used.
+
+Search text that ZCTextIndex rejects raises `Products.ZCTextIndex.ParseTree.ParseError`.
+Examples are `-foo` or `NOT foo` alone, `foo AND`, an unbalanced parenthesis, the bare word `and`, and `*`.
+See {ref}`fulltext-query-syntax` for the translation into tsquery.
 
 Relevance ranking is autoapplied when `SearchableText` is queried
 without an explicit `sort_on`.

@@ -143,6 +143,7 @@ configs
 params
 stdlib
 unicode
+subquery
 subtree
 subsite
 navtree

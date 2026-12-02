@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Multi-word searches through Plone's search page, Collections and
+  `@querystring-search` found nothing on sites whose language is not
+  English. Plone's `munge_search_term()` joins the terms with the
+  ZCTextIndex operator `AND`, and pgcatalog searched for it as the word
+  "and". English only worked because "and" is an English stop word.
+  The search text of `SearchableText`, `Title`, `Description` and addon
+  ZCTextIndexes is now parsed with ZCTextIndex's own `QueryParser` and
+  translated into a tsquery: `AND`, `OR`, `NOT`, a leading `-`,
+  parentheses, quoted phrases (words in order, `phraseto_tsquery`) and
+  trailing `*` globs. #298
+
+- A word that only occurs in the Title and a word that only occurs in the
+  body now match together. The text search configurations were OR-ed over
+  the whole query, so all terms had to match in the same configuration:
+  `staufer regierten` missed a German document titled "Staufer" whose body
+  says "regierten". Each term is now OR-ed over `simple` and the language
+  configurations. A term that a language configuration drops as a stop
+  word is dropped from the query, so `simple` does not turn "the" into a
+  required word; a query of stop words only keeps them. #298
+
+- A prefix glob with a backslash, such as `foo\bar*`, no longer searches
+  for a stray word "e". `quote_literal()` returned `E'...'` for such input,
+  and `to_tsquery()` read the `E` as a lexeme. #298
+
+- The tsquery of a `SearchableText` query with a language is built once
+  per query, as an InitPlan. The text-to-`regconfig` cast is only
+  `STABLE`, so PostgreSQL rebuilt the language half for every row it
+  rechecked or ranked. #298
+
+### Changed
+
+- Search text that ZCTextIndex rejects now raises
+  `Products.ZCTextIndex.ParseTree.ParseError`, as ZCatalog does: a lone
+  negation (`-foo`, `NOT foo`), an operator without an operand (`foo AND`,
+  the bare word `and`), an unbalanced parenthesis, or no word at all
+  (`*`). Plone's search views and `plone.app.vocabularies` catch it; code
+  that passes user input to the catalog directly has to catch it too. The
+  terms of a query are now also capped at 32 in tree order, positive
+  terms first. #298
+
 ## 1.0.0rc12 (2026-11-22)
 
 ### Fixed

@@ -372,10 +372,10 @@ class TestSearchLengthTruncation:
     def test_short_search_text_unchanged(self):
         short_query = "hello world"
         qr = build_query({"SearchableText": short_query})
-        text_params = [
-            v for v in qr["params"].values() if isinstance(v, str) and "hello" in v
-        ]
-        assert any("hello world" in v for v in text_params)
+        # One parameter per search term (#298), each one intact.
+        text_params = [v for v in qr["params"].values() if isinstance(v, str)]
+        assert "hello" in text_params
+        assert "world" in text_params
 
 
 class TestPathValidationNormalization:

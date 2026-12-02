@@ -99,9 +99,12 @@ retains exact words.
 ts_rank_cd(
     '{0.1, 0.2, 0.4, 1.0}'::float4[],
     searchable_text,
-    plainto_tsquery(regconfig, search_text)
+    query
 )
 ```
+
+Here `query` stands for the tsquery that plone.pgcatalog builds from the search text.
+{ref}`fulltext-query-syntax` describes how.
 
 The weight array `{0.1, 0.2, 0.4, 1.0}` maps to weights D, C, B, A.
 This means a
@@ -133,7 +136,7 @@ it in the appropriate language column via `tokenize()`.
 **Querying:** The query path uses a two-stage approach:
 
 1.
-GIN pre-filter via `searchable_text @@ plainto_tsquery(...)` (same as Tier 1).
+GIN pre-filter via `searchable_text @@ query` (same as Tier 1).
 2.
 BM25 ranking via `search_bm25_{lang} <&> to_bm25query(index, tokenize(text, tokenizer))`.
 
@@ -178,7 +181,7 @@ user is looking for a specific word.
 SearchableText provides the stemmed search
 when broader matching is desired.
 
-**Querying:** The query builder generates:
+**Querying:** For a single word, the query builder generates:
 
 ```sql
 to_tsvector('simple'::regconfig, COALESCE(idx->>'Title', ''))
@@ -186,6 +189,7 @@ to_tsvector('simple'::regconfig, COALESCE(idx->>'Title', ''))
 ```
 
 This expression matches the GIN expression index, so PostgreSQL uses an index scan.
+Several words, operators, and phrases follow the same {ref}`query syntax <fulltext-query-syntax>` as `SearchableText`, with `simple` as the only configuration.
 
 ### Tier 4: addon ZCTextIndex fields
 
@@ -202,9 +206,8 @@ SearchableText) are registered in the `IndexRegistry` as TEXT-type indexes.
 discovered field using the `simple` configuration, following the same pattern as
 Title and Description.
 
-**Querying:** The query builder handles addon text indexes identically to
-Title/Description -- a `to_tsvector('simple', idx->>'{key}') @@ plainto_tsquery()`
-clause that matches the GIN expression index.
+**Querying:** The query builder handles addon text indexes identically to Title and Description.
+It generates a `to_tsvector('simple', idx->>'{key}') @@ query` clause that matches the GIN expression index.
 
 ## Language support
 
@@ -247,11 +250,11 @@ applies the corresponding language configuration:
 
 - At tsvector write time: `to_tsvector(pgcatalog_lang_to_regconfig(Language), text)`
 - At BM25 write time: routes to the correct `search_bm25_{lang}` column
-- At query time: one `plainto_tsquery()` operand per configuration the query asks for, OR-ed with `simple`
+- At query time: each search term is looked up in `simple` and in every configuration the query asks for
 
 A query carries `Language` either as a single code or as a list.
 On multilingual sites ZCatalog passes a list, such as `["de", "de-at"]`.
-plone.pgcatalog reduces each entry to its language root and adds one operand per distinct configuration.
+plone.pgcatalog reduces each entry to its language root and uses each distinct configuration once.
 
 If the `Language` field in the query differs from the object's language, the stemmer
 mismatch may produce suboptimal results.
@@ -272,8 +275,79 @@ Searching a German site for `Staufer` shows both halves of the problem.
 The `german` configuration reduces the term to the stem `stauf`, which matches the body text but not the `staufer` stored for the title.
 The `simple` configuration does the opposite.
 
-For this reason plone.pgcatalog combines the tsquery with `OR` across `simple` and every language configuration the query asks for.
-The result is a single `@@` operand, so PostgreSQL still resolves it through one GIN bitmap index scan.
+For this reason plone.pgcatalog builds every search term once for `simple` and once for each language configuration the query asks for.
+It combines these variants of a term with `OR`.
+
+The `OR` applies to each term separately.
+A search for `staufer regierten` must find a document with `Staufer` in its title and `regierten` in its body.
+Built for the whole query, `(german AND german) OR (simple AND simple)` requires both terms in the same configuration.
+That form misses the document.
+Per term, a negated word is also excluded in both of its forms.
+
+The result is still a single tsquery.
+PostgreSQL resolves it through one GIN bitmap index scan.
+
+### Stop words
+
+`simple` keeps every word, including the stop words that a language configuration drops.
+The stemmed body text never contains a stop word.
+If `simple` alone made `the` a required term, a search for `the beatles` would miss English documents without that word in the title.
+
+plone.pgcatalog drops a term from the query when one of the query's language configurations drops it.
+A ZCTextIndex lexicon with a stop word filter behaves the same way.
+
+A query that consists of stop words only keeps them, as `simple` finds them.
+Live search depends on this fallback.
+While a user types `Überblick`, the search page sends `über*`.
+`über` is a German stop word.
+
+### Evaluated once per query
+
+The language configurations come from the SQL function `pgcatalog_lang_to_regconfig()`.
+Its text result is cast to `regconfig`, and PostgreSQL marks that cast as `STABLE`.
+PostgreSQL does not fold such an expression into a constant.
+Inline, it would rebuild the tsquery for every row it rechecks or ranks.
+plone.pgcatalog wraps the tsquery in a scalar subquery.
+PostgreSQL evaluates it once per query as an InitPlan and still uses the GIN index.
+
+(fulltext-query-syntax)=
+
+## Query syntax
+
+ZCatalog's ZCTextIndex defines a small query language.
+Plone's search page, Collections, and the `@querystring-search` endpoint pass the search text through `munge_search_term()` before it reaches the catalog.
+That function joins the terms with the operator `AND` and appends `*` for a prefix match.
+A search for `staufer regiert` reaches the catalog as `staufer* AND regiert*`.
+
+plone.pgcatalog parses the search text with the `QueryParser` of `Products.ZCTextIndex`.
+It accepts exactly the grammar that ZCatalog accepts and translates it into a tsquery.
+
+| Search text | Meaning | tsquery construct |
+|---|---|---|
+| `a b`, `a AND b` | both terms | `&&` |
+| `a OR b` | either term | `\|\|` |
+| `a AND NOT b`, `a -b` | `a` without `b` | `&&` and `!!` |
+| `a AND (b OR c)` | grouping | parentheses |
+| `"a b"` | the words in this order | `phraseto_tsquery()` |
+| `a*` | words starting with `a` | `to_tsquery()` with `a:*` |
+
+Operators match in any case.
+To search for the word "and" itself, quote it as `"and"`, as `munge_search_term()` does.
+A single word goes through `plainto_tsquery()`.
+PostgreSQL splits a word with punctuation, such as `foo-bar`, into its parts.
+A token without a letter or a digit is ignored.
+Examples are a bare `*` and the quoted `"("` that `munge_search_term()` produces for a parenthesis.
+
+Search text that ZCTextIndex rejects raises `Products.ZCTextIndex.ParseTree.ParseError`, as it does with ZCatalog.
+That includes the following input:
+
+- a negation without a positive term, such as `-foo` or `NOT foo`
+- an operator without an operand, such as `foo AND` or the bare word `and`
+- an unbalanced parenthesis
+- a query without any word, such as `*`
+
+Plone's search views and `plone.app.vocabularies` catch the exception.
+Code that passes user input to the catalog directly must catch it as well.
 
 (fulltext-prefix-globs)=
 
@@ -284,13 +358,17 @@ Plone's own live search followed that convention for years, and the syntax still
 
 PostgreSQL expresses the same idea as `to_tsquery('german', 'archit:*')`, but `plainto_tsquery()` treats the `*` as punctuation and discards it.
 A prefix search would otherwise degrade into an exact match on a truncated word, which usually matches nothing at all.
-plone.pgcatalog therefore builds glob queries with `to_tsquery()` and one `term:*` operand per prefixed term.
+plone.pgcatalog builds each prefixed term with `to_tsquery()` and a `term:*` operand.
 
-Queries without a `*` keep going through `plainto_tsquery()`, which leaves their stop word and punctuation handling untouched.
-This split matters because `to_tsquery()` parses its argument as a tsquery expression: handing it raw search text is a syntax error for input as ordinary as `foo bar`.
-plone.pgcatalog wraps each lexeme in the SQL function `quote_literal()`, so PostgreSQL performs the escaping and user input never reaches the tsquery parser.
+`to_tsquery()` parses its argument as a tsquery expression.
+Raw search text there is a syntax error for input as ordinary as `foo bar`.
+plone.pgcatalog quotes each prefixed term as a tsquery operand before PostgreSQL parses it.
+Inside quotes, the tsquery syntax knows two escapes: a doubled single quote and a doubled backslash.
+The SQL function `quote_literal()` does not fit here.
+For input with a backslash it returns `E'...'`.
+`to_tsquery()` would read that `E` as a search term.
 
-Wrapping also preserves stemming, and stemming the prefix is what makes it match.
+Quoting also preserves stemming, and stemming the prefix is what makes it match.
 The German-stemmed `verwalt:*` finds the indexed stem `verwalt`, while `verwaltung:*` from the `simple` configuration misses it.
 
 A leading `*` is a suffix glob.
