@@ -4,6 +4,7 @@ from datetime import datetime
 from datetime import UTC
 from plone.pgcatalog.query import _bool_to_lower_str
 from plone.pgcatalog.query import _MAX_SEARCH_LANGS
+from plone.pgcatalog.query import _MAX_SEARCH_LENGTH
 from plone.pgcatalog.query import _MAX_SEARCH_TERMS
 from plone.pgcatalog.query import _tsquery_prefix_operand
 from plone.pgcatalog.query import build_query
@@ -1825,12 +1826,65 @@ class TestParseTextQuery:
         assert len(tree[1]) == _MAX_SEARCH_TERMS
         assert ("NOT", ("WORD", "excluded")) not in tree[1]
 
-    def test_cap_never_keeps_a_lone_negation(self):
+    def test_cap_shrinks_a_group_to_what_fits(self):
         """The budget runs out after 'y', so '(y -z)' shrinks to 'y'."""
         many = " ".join(f"t{i}" for i in range(_MAX_SEARCH_TERMS - 1))
         tree = parse_text_query(f"{many} OR (y -z)")
         assert tree[0] == "OR"
         assert tree[1][1] == ("WORD", "y")
+
+    def test_cap_drops_a_negation_that_does_not_fit(self):
+        """A partly kept NOT group would exclude more than the query says."""
+        many = " ".join(f"t{i}" for i in range(_MAX_SEARCH_TERMS - 2))
+        tree = parse_text_query(f"{many} AND NOT (x y z)")
+        assert tree == (
+            "AND",
+            [("WORD", f"t{i}") for i in range(_MAX_SEARCH_TERMS - 2)],
+        )
+
+    def test_deep_nesting_is_a_parse_error(self):
+        """ZCTextIndex's recursive parser would raise RecursionError."""
+        with pytest.raises(ParseError):
+            parse_text_query("(" * 400 + "a" + ")" * 400)
+
+
+class TestLongTextQuery:
+    """Search text is cut at ``_MAX_SEARCH_LENGTH`` before it is parsed.
+
+    A cut can leave a dangling operator or an unclosed parenthesis that the
+    user never typed.  That must not turn a valid query into a ParseError.
+    """
+
+    def test_cut_after_an_operator(self):
+        text = "wort* AND " * 150
+        tree = parse_text_query(text)
+        assert tree[0] == "AND"
+        assert set(tree[1]) == {("PREFIX", "wort")}
+
+    def test_cut_inside_a_quoted_phrase(self):
+        head = "wort " * 198 + "x "
+        text = head + '"ham and eggs" AND toast'
+        assert len(head) + len('"ham and') == _MAX_SEARCH_LENGTH
+        tree = parse_text_query(text)
+        assert tree[0] == "AND"
+        assert set(tree[1]) == {("WORD", "wort")}
+
+    def test_cut_inside_parentheses(self):
+        text = "wort AND " * 110 + "(alpha OR beta)"
+        cut = text[:_MAX_SEARCH_LENGTH]
+        assert "(" in cut
+        assert ")" not in cut
+        tree = parse_text_query(text)
+        assert tree[0] == "AND"
+        assert set(tree[1]) == {("WORD", "wort")}
+
+    def test_text_is_cut(self):
+        tree = parse_text_query("a" * (_MAX_SEARCH_LENGTH + 500))
+        assert tree == ("WORD", "a" * _MAX_SEARCH_LENGTH)
+
+    def test_short_invalid_query_still_raises(self):
+        with pytest.raises(ParseError):
+            parse_text_query("foo AND")
 
 
 class TestTsqueryPrefixOperand:

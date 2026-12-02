@@ -75,7 +75,7 @@ trigger resource-exhausting queries.
 |---|---|---|
 | `_MAX_LIMIT` | 10,000 | Unbounded result sets. Even with `sort_limit` or `b_size` set by the user, the maximum number of rows returned is capped. |
 | `_MAX_OFFSET` | 1,000,000 | Deep pagination. PostgreSQL must skip OFFSET rows before returning results; extremely large offsets cause full table scans. |
-| `_MAX_SEARCH_LENGTH` | 1,000 chars | Full-text query explosion. The search text is parsed into a boolean expression; very long inputs produce expensive query plans. Search text is truncated before it is parsed. |
+| `_MAX_SEARCH_LENGTH` | 1,000 chars | Full-text query explosion. The search text is parsed into a boolean expression; very long inputs produce expensive query plans. Search text is truncated before it is parsed. If the cut leaves invalid syntax, such as a dangling `AND`, the words of the cut text are searched without operators. |
 | `_MAX_SEARCH_TERMS` | 32 terms | Large tsquery expressions. Each term is built once per text search configuration, so the expression grows with terms times configurations. Terms beyond the limit are ignored. |
 | `_MAX_SEARCH_LANGS` | 4 configurations | The same growth from the other side: at most four language configurations, plus `simple`, per term. |
 | `_MAX_RRULE_LENGTH` | 1,000 chars | RRULE parsing abuse. DateRecurringIndex queries use PL/pgSQL rrule expansion; extremely complex recurrence rules could consume significant CPU. |

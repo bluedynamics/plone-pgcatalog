@@ -28,10 +28,11 @@
   for a stray word "e". `quote_literal()` returned `E'...'` for such input,
   and `to_tsquery()` read the `E` as a lexeme. #298
 
-- The tsquery of a `SearchableText` query with a language is built once
-  per query, as an InitPlan. The text-to-`regconfig` cast is only
-  `STABLE`, so PostgreSQL rebuilt the language half for every row it
-  rechecked or ranked. #298
+- The relevance rank of a `SearchableText` query with a language builds
+  its tsquery once per query, as an InitPlan. The text-to-`regconfig` cast
+  is only `STABLE`, so PostgreSQL rebuilt the language half for every
+  ranked row. The `WHERE` clause keeps the tsquery inline, so custom plans
+  still estimate the row count from the statistics. #298
 
 ### Changed
 
@@ -40,9 +41,14 @@
   negation (`-foo`, `NOT foo`), an operator without an operand (`foo AND`,
   the bare word `and`), an unbalanced parenthesis, or no word at all
   (`*`). Plone's search views and `plone.app.vocabularies` catch it; code
-  that passes user input to the catalog directly has to catch it too. The
-  terms of a query are now also capped at 32 in tree order, positive
-  terms first. #298
+  that passes user input to the catalog directly has to catch it too. So
+  does nesting that is too deep for the parser, which ZCTextIndex reports
+  as `RecursionError`. Search text over 1000 characters is still cut; if
+  the cut leaves invalid syntax, such as a dangling `AND`, the words of
+  the cut text are searched. The terms of a query are now capped at 32 in
+  tree order, positive terms first; a negated group that does not fit is
+  left out as a whole. A group whose positive terms are all stop words is
+  ignored with its negations. #298
 
 ## 1.0.0rc12 (2026-11-22)
 

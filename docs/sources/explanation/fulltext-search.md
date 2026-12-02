@@ -296,19 +296,27 @@ If `simple` alone made `the` a required term, a search for `the beatles` would m
 plone.pgcatalog drops a term from the query when one of the query's language configurations drops it.
 A ZCTextIndex lexicon with a stop word filter behaves the same way.
 
+A group whose positive terms are all stop words is ignored, together with its negated terms.
+Otherwise `(die -welfen)` would turn into the bare negation of `welfen`, which matches nearly every document.
+
 A query that consists of stop words only keeps them, as `simple` finds them.
 Live search depends on this fallback.
 While a user types `Überblick`, the search page sends `über*`.
 `über` is a German stop word.
 
-### Evaluated once per query
+### Ranking builds the tsquery once
 
 The language configurations come from the SQL function `pgcatalog_lang_to_regconfig()`.
-Its text result is cast to `regconfig`, and PostgreSQL marks that cast as `STABLE`.
-PostgreSQL does not fold such an expression into a constant.
-Inline, it would rebuild the tsquery for every row it rechecks or ranks.
-plone.pgcatalog wraps the tsquery in a scalar subquery.
-PostgreSQL evaluates it once per query as an InitPlan and still uses the GIN index.
+PostgreSQL marks the cast of its text result to `regconfig` as `STABLE`.
+At run time, PostgreSQL does not fold such an expression into a constant.
+The rank in `ORDER BY` runs for every matching row.
+Inline, it would rebuild the tsquery each time.
+plone.pgcatalog passes the rank a scalar subquery instead.
+PostgreSQL evaluates it once per query as an InitPlan.
+
+The `WHERE` clause keeps the tsquery inline.
+When the planner prepares a custom plan, it folds the expression there to estimate the row count.
+The GIN index evaluates the tsquery once per scan.
 
 (fulltext-query-syntax)=
 

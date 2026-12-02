@@ -928,8 +928,8 @@ class TestMungedSearchTerms:
 
         assert _de(conn, munge_search_term("staufer regiert")) == [940]
 
-    def test_multi_word_search_without_glob(self, pg_conn_with_catalog):
-        """A query ending in a quote gets no ``*`` and takes the plain path."""
+    def test_phrase_and_word(self, pg_conn_with_catalog):
+        """munge keeps the phrase quoted; Plone 6.1 globs no term after it."""
         conn = pg_conn_with_catalog
         _german_doc(conn, 941, "Irgendein Titel", "Die Staufer regierten lange")
         conn.commit()
@@ -1000,6 +1000,15 @@ class TestConfigurationsPerTerm:
         conn.commit()
 
         assert _de(conn, "die regierten") == [954]
+
+    def test_group_of_a_stop_word_and_a_negation_is_ignored(self, pg_conn_with_catalog):
+        """Without its stop word, '(die -welfen)' must not become '!welfen'."""
+        conn = pg_conn_with_catalog
+        _german_doc(conn, 956, "Die Staufer", "Sie regierten lange im Reich")
+        _german_doc(conn, 957, "Die Staufer", "Sie bauten Burgen")
+        conn.commit()
+
+        assert _de(conn, "staufer AND ((die -welfen) OR burgen)") == [957]
 
     def test_lone_stop_word_prefix_still_matches(self, pg_conn_with_catalog):
         """Live search sends 'über*' while the user is typing 'Überblick'."""
@@ -1097,19 +1106,41 @@ class TestTsqueryEvaluatedOnce:
     """The language half cannot be folded to a constant (#298).
 
     ``pgcatalog_lang_to_regconfig(...)::regconfig`` casts text to regconfig,
-    which is only STABLE.  Inline, PostgreSQL rebuilds the tsquery for every
-    row it rechecks or ranks; as a scalar subquery it is one InitPlan.
+    which is only STABLE.  PostgreSQL still folds it to estimate the row
+    count of a custom plan, so the WHERE clause keeps it inline.  The rank
+    in ORDER BY runs for every matching row, so its tsquery is a scalar
+    subquery: one InitPlan instead of one rebuild per row.
     """
 
-    def test_language_query_is_an_initplan(self, pg_conn_with_catalog):
-        conn = pg_conn_with_catalog
-        qr = build_query({"SearchableText": "staufer regierten", "Language": "de"})
+    def _plan(self, conn, query):
+        qr = build_query(query)
         sql = (
             f"EXPLAIN (COSTS OFF) SELECT zoid FROM object_state "
             f"WHERE {qr['where']} ORDER BY {qr['order_by']}"
         )
         with conn.cursor() as cur:
+            cur.execute("SET LOCAL enable_seqscan = off")
             cur.execute(sql, qr["params"])
-            plan = "\n".join(row["QUERY PLAN"] for row in cur.fetchall())
-        assert "InitPlan" in plan
-        assert "plainto_tsquery" not in plan
+            plan = [row["QUERY PLAN"] for row in cur.fetchall()]
+        conn.rollback()
+        return plan
+
+    def test_rank_tsquery_is_an_initplan(self, pg_conn_with_catalog):
+        plan = self._plan(
+            pg_conn_with_catalog,
+            {"SearchableText": "staufer regierten", "Language": "de"},
+        )
+        sort_key = next(line for line in plan if "Sort Key" in line)
+        assert "InitPlan" in sort_key
+        assert "plainto_tsquery" not in sort_key
+
+    def test_where_tsquery_stays_inline_and_uses_the_gin_index(
+        self, pg_conn_with_catalog
+    ):
+        plan = self._plan(
+            pg_conn_with_catalog,
+            {"SearchableText": "staufer regierten", "Language": "de"},
+        )
+        index_cond = next(line for line in plan if "Index Cond" in line)
+        assert "idx_os_searchable_text" in "\n".join(plan)
+        assert "plainto_tsquery" in index_cond

@@ -148,15 +148,29 @@ class _TextQueryLexicon:
         return word.endswith("*")
 
 
+def _count_leaves(node):
+    """Number of terms in a ZCTextIndex parse tree node."""
+    kind = node.nodeType()
+    if kind == "NOT":
+        return _count_leaves(node.getValue())
+    if kind in ("AND", "OR"):
+        return sum(_count_leaves(child) for child in node.getValue())
+    return 1
+
+
 def _prune_text_query(node, budget):
     """Turn a ZCTextIndex parse tree into tuples, keeping *budget* leaves.
 
     Leaves are counted in tree order.  The parser puts the positive terms
     of an ``AND`` before the negated ones, so a capped tree still has a
-    positive term wherever it keeps a negated one.
+    positive term wherever it keeps a negated one.  A negation that does
+    not fit completely is dropped as a whole: part of it would exclude
+    more than the query says.
     """
     kind = node.nodeType()
     if kind == "NOT":
+        if _count_leaves(node) > budget[0]:
+            return None
         child = _prune_text_query(node.getValue(), budget)
         return None if child is None else ("NOT", child)
     if kind in ("AND", "OR"):
@@ -175,6 +189,18 @@ def _prune_text_query(node, budget):
     return ("WORD", node.getValue())
 
 
+# ZCTextIndex operators; QueryParser matches them in any case.
+_TEXT_QUERY_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+
+def _parse_zctextindex(text):
+    try:
+        return QueryParser(_TextQueryLexicon()).parseQuery(text)
+    except RecursionError:
+        # The parser recurses about three frames per parenthesis.
+        raise ParseError("Query is nested too deeply") from None
+
+
 def parse_text_query(text):
     """Parse ZCTextIndex query syntax into a tree of tuples.
 
@@ -188,12 +214,28 @@ def parse_text_query(text):
     "word word")`` and ``("PREFIX", word)``.  At most
     ``_MAX_SEARCH_TERMS`` leaves are kept.
 
+    Text longer than ``_MAX_SEARCH_LENGTH`` is cut first.  The cut can
+    leave a dangling operator, an unclosed parenthesis or half a phrase
+    that the user never typed.  If the cut text does not parse, its words
+    are searched instead, without operators, parentheses and quotes.
+
     Raises:
         ParseError: for every query ZCTextIndex rejects as well, such as
             ``foo AND``, ``NOT foo``, ``-foo`` alone, an unbalanced
             parenthesis or a query without a single word.
     """
-    tree = QueryParser(_TextQueryLexicon()).parseQuery(_bool_to_lower_str(text))
+    text = _bool_to_lower_str(text)
+    cut = len(text) > _MAX_SEARCH_LENGTH
+    if cut:
+        text = text[:_MAX_SEARCH_LENGTH]
+    try:
+        tree = _parse_zctextindex(text)
+    except ParseError:
+        if not cut:
+            raise
+        words = re.sub(r'[()"]', " ", text).split()
+        words = [word for word in words if word.upper() not in _TEXT_QUERY_OPERATORS]
+        tree = _parse_zctextindex(" ".join(words))
     pruned = _prune_text_query(tree, [_MAX_SEARCH_TERMS])
     if pruned is None:  # the parser already rejects queries without a word
         raise ParseError(f"Query contains no search term: {text!r}")
@@ -263,6 +305,23 @@ def _render_tsquery(node, configs, drop_stop_words):
     tsquery, which ``&&``, ``||`` and ``!!`` ignore.
     """
     kind = node[0]
+    if kind == "AND" and drop_stop_words:
+        negated = [n for n in node[1] if n[0] == "NOT"]
+        if negated:
+            # Without its stop words, '(die -welfen)' would become the
+            # pure negation '!welfen', which matches nearly everything.
+            # ZCTextIndex ignores a group whose positive terms are all
+            # stop words, so the group becomes empty instead.
+            positive = [n for n in node[1] if n[0] != "NOT"]
+            p = _render_tsquery(
+                positive[0] if len(positive) == 1 else ("AND", positive),
+                configs,
+                drop_stop_words,
+            )
+            n = " && ".join(_render_tsquery(x, configs, True) for x in negated)
+            return (
+                f"(CASE WHEN numnode({p}) = 0 THEN ''::tsquery ELSE ({p} && {n}) END)"
+            )
     if kind == "LEAF":
         _, function, p_term = node
         variants = [f"{function}({config}, %({p_term})s)" for config in configs]
@@ -331,12 +390,9 @@ def build_tsquery_sql(query_val, lang_codes, pname_func, params):
         return unfiltered
     filtered = _render_tsquery(tree, configs, drop_stop_words=True)
     # querytree() is '' for an empty tsquery and 'T' for one without a
-    # positive term, which no index can answer.  The scalar subquery is an
-    # InitPlan, evaluated once per execution: the text-to-regconfig cast is
-    # only STABLE, so PostgreSQL does not fold the expression to a constant
-    # and would otherwise rebuild it for every row it rechecks or ranks.
+    # positive term, which no index can answer.
     return (
-        f"(SELECT CASE WHEN querytree({filtered}) NOT IN ('', 'T') "
+        f"(CASE WHEN querytree({filtered}) NOT IN ('', 'T') "
         f"THEN {filtered} ELSE {unfiltered} END)"
     )
 
@@ -971,10 +1027,6 @@ class _QueryBuilder:
         query_val = spec.get("query")
         if not query_val:
             return
-
-        # Truncate long search queries to prevent resource exhaustion
-        if isinstance(query_val, str) and len(query_val) > _MAX_SEARCH_LENGTH:
-            query_val = query_val[:_MAX_SEARCH_LENGTH]
 
         if idx_key is None:
             # SearchableText → delegate to active search backend.
