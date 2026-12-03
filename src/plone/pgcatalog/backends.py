@@ -243,11 +243,17 @@ class TsvectorBackend(SearchBackend):
 
         where = f"searchable_text @@ {tsquery}"
 
+        # The text-to-regconfig cast in the tsquery is only STABLE, so
+        # PostgreSQL does not fold it to a constant at run time.  The rank
+        # runs for every matching row, so its tsquery is a scalar subquery,
+        # one InitPlan per execution.  The WHERE clause keeps it inline:
+        # a custom plan folds it there to estimate the row count, and the
+        # GIN index evaluates it once per scan anyway (#298).
         rank = (
             f"ts_rank_cd("
             f"'{{0.1, 0.2, 0.4, 1.0}}'::float4[], "
             f"searchable_text, "
-            f"{tsquery})"
+            f"(SELECT {tsquery}))"
         )
 
         return where, params, rank

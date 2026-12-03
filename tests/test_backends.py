@@ -79,9 +79,9 @@ class TestTsvectorBackend:
         assert "ts_rank_cd" in rank
         assert len(params) == 2
         # Check param values
-        text_key = next(k for k in params if "text" in k)
+        term_key = next(k for k in params if "term" in k)
         lang_key = next(k for k in params if "lang" in k)
-        assert params[text_key] == "security"
+        assert params[term_key] == "security"
         assert params[lang_key] == "en"
 
     def test_build_search_clause_empty_lang(self):
@@ -317,6 +317,20 @@ class TestBM25BackendDefault:
 
         _, _, rank = self.backend.build_search_clause("test", "", pname)
         assert "search_bm25 <&>" in rank
+
+    def test_ranking_string_has_no_operators_or_negated_terms(self):
+        """``tokenize()`` knows no query syntax: rank on the positive words."""
+        counter = [0]
+
+        def pname(prefix):
+            counter[0] += 1
+            return f"p_{prefix}_{counter[0]}"
+
+        _, params, _ = self.backend.build_search_clause(
+            'staufer* -welfen AND (burgen OR "ham and eggs")', "en", pname
+        )
+        bm25q = next(v for k, v in params.items() if "bm25q" in k)
+        assert bm25q == "staufer burgen ham and eggs"
 
 
 # ── BM25Backend (multilingual) ───────────────────────────────────────
