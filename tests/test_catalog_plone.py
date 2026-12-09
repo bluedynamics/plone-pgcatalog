@@ -1105,6 +1105,36 @@ class TestMaintenanceMethods:
             cat_mock.assert_any_call(obj1, "/plone/doc1")
             cat_mock.assert_any_call(obj2, "/plone/doc2")
 
+    def test_clearFindAndRebuild_skips_non_content(self):
+        """Only CMF-catalog-aware objects, never the catalog itself (#279)."""
+        tool = PlonePGCatalogTool.__new__(PlonePGCatalogTool)
+        tool._p_jar = mock.Mock()
+        content = mock.Mock()
+        walked = [
+            (tool, "/plone/portal_catalog"),
+            (object(), "/plone/MailHost"),
+            (mock.Mock(reindexObject=None), "/plone/portal_actions"),
+            (content, "/plone/doc"),
+        ]
+
+        with (
+            mock.patch.object(
+                PlonePGCatalogTool, "_pg_connection", _mock_pg_connection(mock.Mock())
+            ),
+            mock.patch("plone.pgcatalog.catalog.clear_catalog_data"),
+            mock.patch.object(
+                PlonePGCatalogTool, "_find_site_root", return_value=mock.Mock()
+            ),
+            mock.patch.object(
+                PlonePGCatalogTool, "_walk_site_paths", return_value=iter(walked)
+            ),
+            mock.patch.object(PlonePGCatalogTool, "catalog_object") as cat_mock,
+            mock.patch("plone.pgcatalog.catalog._commit_and_minimize"),
+            mock.patch("plone.pgcatalog.catalog.analyze_object_state"),
+        ):
+            tool.clearFindAndRebuild()
+        cat_mock.assert_called_once_with(content, "/plone/doc")
+
     def test_clearFindAndRebuild_no_site_root(self):
         """clearFindAndRebuild aborts gracefully when no ISiteRoot is found."""
         tool = PlonePGCatalogTool.__new__(PlonePGCatalogTool)

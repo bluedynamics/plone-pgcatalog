@@ -190,6 +190,33 @@ uncatalog_detached_rows(portal.portal_setup)
 It does not commit.
 It is a single SQL statement and runs in well under a second.
 
+(remove-non-content-rows)=
+
+## Remove tools from the catalog
+
+From 1.0.0b24 until [#279](https://github.com/bluedynamics/plone-pgcatalog/issues/279) was fixed, `clearFindAndRebuild()` cataloged every object below the site.
+That included tools such as `portal_actions` and `MailHost`, the plugins in `acl_users`, and the catalog with its lexicons.
+These rows have no metadata.
+On an affected site, folder contents of the site root shows an empty table.
+An unfiltered `@search` fails on the missing `portal_type`.
+
+The upgrade step to profile version 9 removes these rows once.
+It selects the cataloged rows without a `portal_type`.
+It removes the catalog data of each candidate whose object has no `reindexObject` method.
+Content rows stay, even a content row that lost its `portal_type`.
+No text is extracted again.
+
+To run it from a script:
+
+```python
+from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+uncatalog_non_content(portal.portal_setup)
+transaction.commit()
+```
+
+A full `clearFindAndRebuild()` removes these rows too.
+
 (undo-follow-up)=
 
 ## Catalog after undo (undo.process_queue)

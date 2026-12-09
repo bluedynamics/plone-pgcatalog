@@ -44,6 +44,7 @@ from plone.pgcatalog.interfaces import IPGCatalogTool
 from plone.pgcatalog.interfaces import IPGIndexTranslator
 from plone.pgcatalog.maintenance import _CatalogCompat
 from plone.pgcatalog.maintenance import _commit_and_minimize
+from plone.pgcatalog.maintenance import _is_catalogable
 from plone.pgcatalog.maintenance import _make_unsupported
 from plone.pgcatalog.maintenance import _REBUILD_BATCH
 from plone.pgcatalog.maintenance import _traverse
@@ -1107,7 +1108,10 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         """Clear all catalog data and rebuild by traversing the Plone site.
 
         Traverses the ISiteRoot breadth-first, re-indexing every content
-        object (including discussion items).  This is the authoritative
+        object (including discussion items).  Like Plone's rebuild, it
+        walks into every object but catalogs only CMF-catalog-aware ones,
+        never the catalog itself: no tools, no PAS plugins, no actions
+        (#20, #279).  This is the authoritative
         "rebuild from scratch" operation: it works regardless of whether
         ``object_state.path`` is populated, so fresh installs on existing
         ZODB databases also index correctly (#112).
@@ -1143,6 +1147,8 @@ class PlonePGCatalogTool(UniqueObject, Folder):
 
         count = 0
         for obj, path in self._walk_site_paths(site):
+            if not _is_catalogable(obj, self):
+                continue
             self.catalog_object(obj, path)
             count += 1
             if count % _REBUILD_BATCH == 0:

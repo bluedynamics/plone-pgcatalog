@@ -592,6 +592,23 @@ def manager_only_paths(conn):
         return [row["path"] for row in cur.fetchall()]
 
 
+def non_content_candidate_paths(conn):
+    """Paths of cataloged rows without a ``portal_type`` value.
+
+    Candidates for the cleanup after #279: the unfiltered rebuild
+    cataloged tools, PAS plugins and actions, and none of them has a
+    ``portal_type``.  Content rows normally have one.  The caller checks
+    each candidate with ``_is_catalogable`` before uncataloging it.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT path FROM object_state "
+            "WHERE path IS NOT NULL AND idx IS NOT NULL "
+            "AND idx->>'portal_type' IS NULL ORDER BY path"
+        )
+        return [row["path"] for row in cur.fetchall()]
+
+
 # Weight 'C' in searchable_text comes only from the Tika merge
 # (pgcatalog_merge_extracted_text); title is A, description B, body D.
 _LOST_EXTRACTION_SQL = """

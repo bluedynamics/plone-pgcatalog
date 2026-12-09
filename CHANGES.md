@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- `clearFindAndRebuild()` cataloged every object below the site again,
+  since the memory-flat rebuild of 1.0.0b24: tools, PAS plugins, actions,
+  the catalog itself and its lexicons. Their rows have no metadata. Folder
+  contents of the site root rendered an empty table, and an unfiltered
+  `@search` failed on the missing `portal_type`. The rebuild now catalogs
+  what Plone's rebuild catalogs: objects with a `reindexObject` method,
+  never the catalog. The upgrade step to profile version 9 uncatalogs the
+  rows that earlier rebuilds left behind, without a full rebuild. #279
+
 - Multi-word searches through Plone's search page, Collections and
   `@querystring-search` found nothing on sites whose language is not
   English. Plone's `munge_search_term()` joins the terms with the
