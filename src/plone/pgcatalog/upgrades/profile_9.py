@@ -7,10 +7,13 @@ rows and an unfiltered ``@search`` failed on the missing ``portal_type``.
 This step uncatalogs these rows without a full rebuild.
 """
 
+from Acquisition import aq_base
 from Acquisition import aq_parent
+from plone.pgcatalog.indexing import uncatalog_object
 from plone.pgcatalog.interfaces import IPGCatalogTool
 from plone.pgcatalog.maintenance import _is_catalogable
-from plone.pgcatalog.maintenance import non_content_candidate_paths
+from plone.pgcatalog.maintenance import non_content_candidates
+from ZODB.utils import u64
 
 import logging
 
@@ -18,12 +21,32 @@ import logging
 log = logging.getLogger(__name__)
 
 
-def uncatalog_non_content(context):
-    """Uncatalog the rows of objects that Plone's rebuild would skip.
+def _is_content_row(site, catalog, zoid, path):
+    """True if *path* leads to the object of row *zoid*, and it is content.
 
-    Candidates are rows without a ``portal_type``.  Each one is traversed
-    and uncataloged only if its object fails ``_is_catalogable``, so a
-    content row that lost its ``portal_type`` stays.  Accepts either shape
+    A row whose path no longer resolves, or resolves to another object
+    (a replaced tool, or one found by acquisition), is stale.
+    """
+    try:
+        obj = site.unrestrictedTraverse(path, None)
+    except Exception:
+        return False
+    if obj is None:
+        return False
+    oid = getattr(aq_base(obj), "_p_oid", None)
+    if oid is None or u64(oid) != zoid:
+        return False
+    return _is_catalogable(obj, catalog)
+
+
+def uncatalog_non_content(context):
+    """Uncatalog the rows that Plone's rebuild would not have written.
+
+    Candidates are rows without a ``portal_type``.  A candidate stays only
+    if its path leads to its own object and that object is content, so a
+    content row that lost its ``portal_type`` stays.  All other candidates
+    are cleared in SQL, by ``zoid``: the step writes no ZODB object, which
+    keeps it working for objects whose class is gone.  Accepts either shape
     GenericSetup hands to upgrade handlers (the portal_setup tool or an
     ImportContext).  No-ops when the active catalog is not the PG tool.
     Idempotent.
@@ -39,26 +62,13 @@ def uncatalog_non_content(context):
         log.info("uncatalog_non_content: PG catalog not active; skipping")
         return
 
+    removed = kept = 0
     with catalog._pg_connection() as conn:
-        paths = non_content_candidate_paths(conn)
-        conn.commit()
-
-    removed = kept = unresolved = 0
-    for path in paths:
-        try:
-            obj = site.unrestrictedTraverse(path, None)
-        except Exception:
-            obj = None
-        if obj is None:
-            unresolved += 1
-        elif _is_catalogable(obj, catalog):
-            kept += 1
-        else:
-            catalog.uncatalog_object(path)
+        for zoid, path in non_content_candidates(conn):
+            if _is_content_row(site, catalog, zoid, path):
+                kept += 1
+                continue
+            uncatalog_object(conn, zoid)
             removed += 1
-    log.info(
-        "uncatalog_non_content: %d uncataloged, %d content kept, %d not resolvable",
-        removed,
-        kept,
-        unresolved,
-    )
+        conn.commit()
+    log.info("uncatalog_non_content: %d uncataloged, %d content kept", removed, kept)

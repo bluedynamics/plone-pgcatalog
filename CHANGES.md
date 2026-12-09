@@ -11,7 +11,9 @@
   `@search` failed on the missing `portal_type`. The rebuild now catalogs
   what Plone's rebuild catalogs: objects with a `reindexObject` method,
   never the catalog. The upgrade step to profile version 9 uncatalogs the
-  rows that earlier rebuilds left behind, without a full rebuild. #279
+  rows that earlier rebuilds left behind, without a full rebuild. That
+  includes rows of tools removed or replaced since. It clears them in SQL
+  and writes no ZODB object. #279
 
 - Installing the profile on a site with content left that content out of
   the catalog, since 1.0.0b24: search and navigation found nothing. The
@@ -19,9 +21,9 @@
   because the freshly added catalog has no `_p_jar` yet. The install step
   now catalogs the existing content itself, inside the install
   transaction and without intermediate commits, so a failing later step
-  cannot leave a half-installed site behind. When the replaced catalog
-  held more than 5000 objects, the step logs a warning and leaves the
-  rebuild to one `clearFindAndRebuild()` after the install.
+  cannot leave a half-installed site behind. The step catalogs at most
+  5000 objects. On a larger site it logs a warning and leaves the rebuild
+  to one `clearFindAndRebuild()` after the install.
   `clearFindAndRebuild()` on a catalog without `_p_jar` now logs a
   warning instead of returning silently. #277
 

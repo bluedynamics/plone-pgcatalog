@@ -213,9 +213,11 @@ def _catalog_existing_content(site, old_size):
     later step fails.  The old catalog has no PG data, so nothing is
     cleared first.
 
-    Every cataloged object stays in memory until the commit.  When the
-    replaced catalog held more than ``_INSTALL_REBUILD_LIMIT`` objects, the
-    step catalogs nothing and logs a warning instead.
+    Every cataloged object stays in memory until the commit, so the step
+    catalogs at most ``_INSTALL_REBUILD_LIMIT`` objects.  When the replaced
+    catalog held more, it catalogs nothing.  When the walk finds more, for
+    example because the size of the replaced catalog is unknown, it stops
+    there.  Both cases log a warning.
     """
     catalog = getattr(site, "portal_catalog", None)
     if not IPGCatalogTool.providedBy(catalog):
@@ -230,8 +232,20 @@ def _catalog_existing_content(site, old_size):
             _INSTALL_REBUILD_LIMIT,
         )
         return
+    count = 0
     try:
-        count = catalog._catalog_site_content(site)
+        for obj, path in catalog._walk_site_content(site):
+            if count == _INSTALL_REBUILD_LIMIT:
+                log.warning(
+                    "The install step stopped after cataloging %d objects, its "
+                    "limit; the rest of the existing content is not in the "
+                    "catalog yet.  Run portal_catalog.clearFindAndRebuild() "
+                    "after the install has been committed.",
+                    count,
+                )
+                return
+            catalog.catalog_object(obj, path)
+            count += 1
     except Exception:
         log.warning(
             "Could not catalog the existing content after the catalog "

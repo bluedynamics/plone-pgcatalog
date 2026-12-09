@@ -111,8 +111,7 @@ The GenericSetup profile performs these changes:
    PostgreSQL functions on the `object_state` table
 6. **Catalogs the existing content** -- traverses the site and indexes all
    existing content into PostgreSQL, in the same transaction as the install.
-   Sites whose old catalog held more than 5000 objects skip this step and
-   rebuild in Step 4.
+   Sites with more than 5000 objects to catalog rebuild in Step 4 instead.
 
 :::{tip}
 The old ZCatalog's BTree data (the actual indexed values) becomes unreferenced
@@ -122,13 +121,13 @@ Run a ZODB pack after migration to reclaim the space.
 
 ## Step 4: verify the rebuild
 
-The install step catalogs the existing content when the old catalog held up to 5000 objects.
+The install step catalogs up to 5000 existing objects.
 The Zope log then shows `Rebuilt catalog: cataloged N existing objects`.
 
 A larger site needs one explicit rebuild after the install.
 The install runs in one transaction.
 Cataloging a large site in it would hold every object in memory.
-The Zope log shows a warning with the number of objects instead.
+The Zope log shows a warning instead.
 Run the rebuild with the following script.
 It commits every 500 objects.
 Run the same script when the log shows that cataloging the existing content failed.
@@ -263,10 +262,10 @@ that have no PostgreSQL equivalent.
 See {doc}`../reference/zcatalog-compat`
 for blocked methods and their replacements.
 
-### Object count is zero after migration
+### Existing content is missing after migration
 
-The install step leaves the rebuild to you when the old catalog held more than 5000 objects.
-Up to 1.0.0rc12, the install step never cataloged existing content.
+The install step leaves the rebuild to you when the site has more than 5000 objects to catalog.
+From 1.0.0b24 to 1.0.0rc12, the install step cataloged no existing content at all.
 In both cases, run the rebuild script from Step 4.
 
 ### Addon indexes are missing

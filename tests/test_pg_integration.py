@@ -2489,6 +2489,46 @@ class TestNonContentUpgradeStep(_PGLayerTest):
         transaction.commit()
         assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
 
+    def test_upgrade_step_writes_no_zodb_object(self, pg_functional):
+        """Rows are cleared in SQL: objects whose class is gone cannot be saved."""
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+        portal = self._damage(pg_functional)
+        uncatalog_non_content(portal["portal_setup"])
+        assert portal._p_jar._registered_objects == []
+        transaction.abort()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
+
+    def test_stale_rows_are_uncataloged(self, pg_functional):
+        """A row whose path is gone, or leads to another object, goes too."""
+        from Acquisition import aq_base
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+        from ZODB.utils import u64
+
+        portal = self._damage(pg_functional)
+        # a removed tool, and a tool row whose path now leads to content
+        _execute_pg(
+            pg_functional,
+            "UPDATE object_state SET path = '/plone/gone-tool' "
+            "WHERE path = '/plone/MailHost'",
+            (),
+        )
+        _execute_pg(
+            pg_functional,
+            "UPDATE object_state SET path = '/plone/nc-doc' "
+            "WHERE path = '/plone/acl_users'",
+            (),
+        )
+        pg_functional["pgTestDB"].connection.commit()
+        uncatalog_non_content(portal["portal_setup"])
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
+        doc_zoid = _query_pg(
+            pg_functional,
+            "SELECT zoid FROM object_state WHERE path = '/plone/nc-doc'",
+        )
+        assert [row[0] for row in doc_zoid] == [u64(aq_base(portal["nc-doc"])._p_oid)]
+
     def test_content_row_without_portal_type_is_kept(self, pg_functional):
         """A candidate that is content stays: the SQL filter only preselects."""
         from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
@@ -2598,6 +2638,21 @@ class TestInstallCatalogsExistingContent(_PGLayerTest):
         assert _cataloged_paths(pg_functional) == ["/plone"]
         assert "held 3 objects" in caplog.text
         assert "clearFindAndRebuild()" in caplog.text
+        assert "Rebuilt catalog" not in caplog.text
+
+    def test_walk_stops_at_the_limit_when_the_size_is_unknown(
+        self, pg_functional, monkeypatch, caplog
+    ):
+        from plone.pgcatalog import setuphandlers
+
+        portal = self._site_on_zcatalog(pg_functional)
+        monkeypatch.setattr(setuphandlers, "_catalog_size", lambda catalog: None)
+        monkeypatch.setattr(setuphandlers, "_INSTALL_REBUILD_LIMIT", 2)
+        with caplog.at_level("INFO"):
+            setuphandlers.install(_ImportContext(portal))
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/in-folder"]
+        assert "stopped after cataloging 2 objects" in caplog.text
         assert "Rebuilt catalog" not in caplog.text
 
 

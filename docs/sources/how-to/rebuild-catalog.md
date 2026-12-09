@@ -4,7 +4,7 @@
 
 ## When to rebuild
 
-- **Install on a site with more than 5000 cataloged objects.**
+- **Install on a site with more than 5000 objects to catalog.**
   The install step catalogs smaller sites itself.
   Larger sites need one rebuild after the install has been committed.
 - After enabling BM25 (new columns need populating)
@@ -202,9 +202,11 @@ An unfiltered `@search` fails on the missing `portal_type`.
 
 The upgrade step to profile version 9 removes these rows once.
 It selects the cataloged rows without a `portal_type`.
-It removes the catalog data of each candidate whose object has no `reindexObject` method.
-Content rows stay, even a content row that lost its `portal_type`.
-No text is extracted again.
+A candidate stays when its path leads to its own object and that object is content.
+Content rows therefore stay, even a content row that lost its `portal_type`.
+The step clears all other candidates in SQL.
+That includes rows of tools that were removed or replaced since the rebuild.
+The step writes no ZODB object and extracts no text again.
 
 To run it from a script:
 

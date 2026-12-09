@@ -48,7 +48,7 @@ The install step automatically:
 - **Restores** addon-provided indexes from the snapshot
 - Removes orphaned ZCTextIndex lexicons (no longer needed with PG-backed search)
 - Applies DDL schema to PostgreSQL (columns, functions, indexes)
-- **Catalogs the existing content** into PostgreSQL, in the same transaction as the install, when the old catalog held up to 5000 objects.
+- **Catalogs the existing content** into PostgreSQL, in the same transaction as the install, up to 5000 objects.
   A larger site needs one `clearFindAndRebuild()` after the install.
   The Zope log says which case applies.
 
