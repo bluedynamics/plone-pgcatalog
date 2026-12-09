@@ -2517,6 +2517,90 @@ class TestNonContentUpgradeStep(_PGLayerTest):
         assert "0 uncataloged" in caplog.text
 
 
+class _ImportContext:
+    """The two methods of a GenericSetup import context install() uses."""
+
+    def __init__(self, site):
+        self._site = site
+
+    def readDataFile(self, name):
+        return "sentinel"
+
+    def getSite(self):
+        return self._site
+
+
+class TestInstallCatalogsExistingContent(_PGLayerTest):
+    """#277: installing on a site with content catalogs that content."""
+
+    _CONTENT = ("/plone", "/plone/in-folder", "/plone/in-folder/in-doc")
+
+    def _site_on_zcatalog(self, pg_functional):
+        """A site with content that is cataloged in a stock ZCatalog only."""
+        from Acquisition import aq_base
+        from plone.pgcatalog.maintenance import clear_catalog_data
+        from Products.CMFCore.interfaces import ICatalogTool
+        from Products.CMFPlone.CatalogTool import CatalogTool
+        from zope.component import getSiteManager
+
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory("Folder", "in-folder", title="Folder")
+        portal["in-folder"].invokeFactory("Document", "in-doc", title="Doc")
+        transaction.commit()
+        portal._delObject("portal_catalog")
+        portal._setObject("portal_catalog", CatalogTool())
+        stock = portal["portal_catalog"]
+        # as GenericSetup's componentregistry step registers tools
+        getSiteManager(portal).registerUtility(aq_base(stock), ICatalogTool)
+        for path in self._CONTENT:
+            stock.catalog_object(portal.unrestrictedTraverse(path), path)
+        transaction.commit()
+        # what PostgreSQL looks like before pgcatalog was ever installed
+        conn = pg_functional["pgTestDB"].connection
+        clear_catalog_data(conn)
+        conn.commit()
+        assert len(stock) == 3
+        assert _cataloged_paths(pg_functional) == []
+        return portal
+
+    def test_install_catalogs_existing_content(self, pg_functional):
+        from plone.pgcatalog.setuphandlers import install
+
+        portal = self._site_on_zcatalog(pg_functional)
+        install(_ImportContext(portal))
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == list(self._CONTENT)
+
+    def test_install_commits_nothing(self, pg_functional):
+        """Install and catalog data stay one transaction."""
+        from Acquisition import aq_base
+        from plone.pgcatalog.setuphandlers import install
+        from Products.CMFPlone.CatalogTool import CatalogTool
+
+        portal = self._site_on_zcatalog(pg_functional)
+        install(_ImportContext(portal))
+        transaction.abort()
+        assert _cataloged_paths(pg_functional) == []
+        assert type(aq_base(portal["portal_catalog"])) is CatalogTool
+
+    def test_large_catalog_is_left_to_an_explicit_rebuild(
+        self, pg_functional, monkeypatch, caplog
+    ):
+        from plone.pgcatalog import setuphandlers
+
+        portal = self._site_on_zcatalog(pg_functional)
+        monkeypatch.setattr(setuphandlers, "_INSTALL_REBUILD_LIMIT", 2)
+        with caplog.at_level("INFO"):
+            setuphandlers.install(_ImportContext(portal))
+        transaction.commit()
+        # the site root is reindexed by the events of the catalog swap
+        assert _cataloged_paths(pg_functional) == ["/plone"]
+        assert "held 3 objects" in caplog.text
+        assert "clearFindAndRebuild()" in caplog.text
+        assert "Rebuilt catalog" not in caplog.text
+
+
 class TestRepairUpgradeStep(_PGLayerTest):
     def test_upgrade_step_repairs(self, pg_functional):
         from plone.pgcatalog.upgrades.profile_4 import repair_uncataloged_content

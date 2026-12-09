@@ -4,9 +4,9 @@
 
 ## When to rebuild
 
-- **Fresh install on an existing ZODB**—plone.pgcatalog added to a site
-  that already has content (the ``object_state.path`` column is empty and
-  needs populating)
+- **Install on a site with more than 5000 cataloged objects.**
+  The install step catalogs smaller sites itself.
+  Larger sites need one rebuild after the install has been committed.
 - After enabling BM25 (new columns need populating)
 - After upgrading plone.pgcatalog (if release notes mention schema changes)
 - After manual database restoration

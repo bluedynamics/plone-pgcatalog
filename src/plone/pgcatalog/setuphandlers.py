@@ -8,6 +8,7 @@ snapshot-then-replace strategy:
 3. **Ensure** core Plone indexes via profile re-import (creates lexicons)
 4. **Restore** addon indexes from the snapshot (skips already-existing ones)
 5. **Remove** orphaned ZCTextIndex lexicons
+6. **Catalog** the existing content, inside the install transaction
 
 This preserves addon-provided indexes that would otherwise be lost when
 the old catalog object is replaced.
@@ -18,11 +19,18 @@ own connection — no REPEATABLE READ lock conflicts.
 """
 
 from Acquisition import aq_base
+from plone.pgcatalog.interfaces import IPGCatalogTool
 
 import logging
 
 
 log = logging.getLogger(__name__)
+
+# The install step catalogs existing content inside its own transaction,
+# so the whole rebuild is held in memory until the commit.  Above this
+# number of objects in the replaced catalog it leaves the rebuild to an
+# explicit clearFindAndRebuild() (#277).
+_INSTALL_REBUILD_LIMIT = 5000
 
 
 def importToolset(context):
@@ -163,6 +171,7 @@ def install(context):
 
     # Snapshot existing index definitions + metadata columns
     snapshot = _snapshot_catalog(catalog) if catalog is not None else None
+    old_size = _catalog_size(catalog)
 
     # Replace with PlonePGCatalogTool
     _replace_catalog(site)
@@ -178,24 +187,60 @@ def install(context):
     # Clean up lexicons (unused — pgcatalog uses PG tsvector)
     _remove_lexicons(site)
 
-    # Rebuild: index all existing content objects into PG.
     # Content created before pgcatalog was installed was indexed by the
-    # old ZCatalog BTree catalog.  That data is lost when the catalog is
-    # replaced.  A full rebuild traverses the portal tree and calls
-    # _set_pg_annotation() for every content object, ensuring path/idx
-    # are populated in object_state.  Without this, navigation and
-    # search return empty results.
-    new_catalog = getattr(site, "portal_catalog", None)
-    if new_catalog is not None and hasattr(new_catalog, "clearFindAndRebuild"):
-        try:
-            new_catalog.clearFindAndRebuild()
-            log.info("Rebuilt catalog: indexed all existing content into PG")
-        except Exception:
-            log.warning(
-                "Could not rebuild catalog after replacement — "
-                "run portal_catalog.clearFindAndRebuild() manually",
-                exc_info=True,
-            )
+    # old catalog only.  Without this step, navigation and search return
+    # nothing for it.
+    _catalog_existing_content(site, old_size)
+
+
+def _catalog_size(catalog):
+    """Number of objects in *catalog*, or None when it cannot tell."""
+    if catalog is None:
+        return None
+    try:
+        return len(catalog)
+    except Exception:
+        return None
+
+
+def _catalog_existing_content(site, old_size):
+    """Catalog the content below *site* into the new PG catalog (#277).
+
+    Runs inside the install transaction, without commits.  The new catalog
+    has no ``_p_jar`` until that transaction commits, so
+    ``clearFindAndRebuild()`` cannot run here.  A commit in the middle of a
+    profile import would also leave a half-installed site behind when a
+    later step fails.  The old catalog has no PG data, so nothing is
+    cleared first.
+
+    Every cataloged object stays in memory until the commit.  When the
+    replaced catalog held more than ``_INSTALL_REBUILD_LIMIT`` objects, the
+    step catalogs nothing and logs a warning instead.
+    """
+    catalog = getattr(site, "portal_catalog", None)
+    if not IPGCatalogTool.providedBy(catalog):
+        return
+    if old_size is not None and old_size > _INSTALL_REBUILD_LIMIT:
+        log.warning(
+            "The replaced catalog held %d objects, more than the %d the "
+            "install step catalogs itself.  Existing content is not in the "
+            "catalog yet: run portal_catalog.clearFindAndRebuild() after "
+            "the install has been committed.",
+            old_size,
+            _INSTALL_REBUILD_LIMIT,
+        )
+        return
+    try:
+        count = catalog._catalog_site_content(site)
+    except Exception:
+        log.warning(
+            "Could not catalog the existing content after the catalog "
+            "replacement; run portal_catalog.clearFindAndRebuild() after "
+            "the install has been committed",
+            exc_info=True,
+        )
+        return
+    log.info("Rebuilt catalog: cataloged %d existing objects", count)
 
 
 def _snapshot_catalog(catalog):

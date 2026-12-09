@@ -1132,6 +1132,14 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         """
         jar = self._p_jar
         if jar is None:
+            # Added in the current transaction: the batch commits below
+            # would commit that transaction halfway, and the pool is found
+            # through the jar (#277).
+            log.warning(
+                "clearFindAndRebuild: the catalog is not stored in the ZODB "
+                "yet, nothing rebuilt; commit the transaction that added it, "
+                "then run clearFindAndRebuild() again"
+            )
             return
 
         site = self._find_site_root()
@@ -1145,16 +1153,7 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         with self._pg_connection() as conn:
             clear_catalog_data(conn)
 
-        count = 0
-        for obj, path in self._walk_site_paths(site):
-            if not _is_catalogable(obj, self):
-                continue
-            self.catalog_object(obj, path)
-            count += 1
-            if count % _REBUILD_BATCH == 0:
-                _commit_and_minimize(jar)
-                log.info("clearFindAndRebuild: %d objects indexed", count)
-
+        count = self._catalog_site_content(site, jar)
         log.info("clearFindAndRebuild: %d objects indexed total", count)
         # Commit the last batch too, so ANALYZE sees the rebuilt rows (#224).
         _commit_and_minimize(jar)
@@ -1162,6 +1161,25 @@ class PlonePGCatalogTool(UniqueObject, Folder):
             analyze_object_state(conn)
 
     # -- Traversal helpers for clearFindAndRebuild --------------------------
+
+    def _catalog_site_content(self, site, jar=None):
+        """Catalog every content object below *site* and return the count.
+
+        Content is what Plone's rebuild catalogs (``_is_catalogable``).
+        With *jar*, commits every ``_REBUILD_BATCH`` objects and minimizes
+        the cache to keep memory flat.  Without, everything stays in the
+        current transaction: the install step uses that (#277).
+        """
+        count = 0
+        for obj, path in self._walk_site_paths(site):
+            if not _is_catalogable(obj, self):
+                continue
+            self.catalog_object(obj, path)
+            count += 1
+            if jar is not None and count % _REBUILD_BATCH == 0:
+                _commit_and_minimize(jar)
+                log.info("clearFindAndRebuild: %d objects indexed", count)
+        return count
 
     def _find_site_root(self):
         """Walk the acquisition chain up to the Plone ISiteRoot.

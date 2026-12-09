@@ -13,6 +13,18 @@
   never the catalog. The upgrade step to profile version 9 uncatalogs the
   rows that earlier rebuilds left behind, without a full rebuild. #279
 
+- Installing the profile on a site with content left that content out of
+  the catalog, since 1.0.0b24: search and navigation found nothing. The
+  install step called `clearFindAndRebuild()`, which returned silently
+  because the freshly added catalog has no `_p_jar` yet. The install step
+  now catalogs the existing content itself, inside the install
+  transaction and without intermediate commits, so a failing later step
+  cannot leave a half-installed site behind. When the replaced catalog
+  held more than 5000 objects, the step logs a warning and leaves the
+  rebuild to one `clearFindAndRebuild()` after the install.
+  `clearFindAndRebuild()` on a catalog without `_p_jar` now logs a
+  warning instead of returning silently. #277
+
 - Multi-word searches through Plone's search page, Collections and
   `@querystring-search` found nothing on sites whose language is not
   English. Plone's `munge_search_term()` joins the terms with the

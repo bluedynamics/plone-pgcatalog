@@ -1149,14 +1149,20 @@ class TestMaintenanceMethods:
             clear_mock.assert_not_called()
             cat_mock.assert_not_called()
 
-    def test_clearFindAndRebuild_no_jar(self):
-        """clearFindAndRebuild returns early when _p_jar is None."""
+    def test_clearFindAndRebuild_no_jar(self, caplog):
+        """Without _p_jar it rebuilds nothing and says so (#277)."""
         tool = PlonePGCatalogTool.__new__(PlonePGCatalogTool)
         tool._p_jar = None
 
-        with mock.patch.object(PlonePGCatalogTool, "catalog_object") as cat_mock:
+        with (
+            mock.patch.object(PlonePGCatalogTool, "catalog_object") as cat_mock,
+            mock.patch("plone.pgcatalog.catalog.clear_catalog_data") as clear_mock,
+            caplog.at_level(logging.WARNING, logger="plone.pgcatalog"),
+        ):
             tool.clearFindAndRebuild()
             cat_mock.assert_not_called()
+            clear_mock.assert_not_called()
+        assert "nothing rebuilt" in caplog.text
 
     def test_manage_catalogReindex(self):
         """manage_catalogReindex delegates to refreshCatalog and redirects."""

@@ -109,8 +109,10 @@ The GenericSetup profile performs these changes:
    full-text search is handled by PostgreSQL tsvector
 5. **Applies DDL schema** -- creates the necessary columns, GIN indexes, and
    PostgreSQL functions on the `object_state` table
-6. **Rebuilds the catalog** -- runs `clearFindAndRebuild()` to traverse the
-   site and index all existing content into PostgreSQL
+6. **Catalogs the existing content** -- traverses the site and indexes all
+   existing content into PostgreSQL, in the same transaction as the install.
+   Sites whose old catalog held more than 5000 objects skip this step and
+   rebuild in Step 4.
 
 :::{tip}
 The old ZCatalog's BTree data (the actual indexed values) becomes unreferenced
@@ -120,10 +122,16 @@ Run a ZODB pack after migration to reclaim the space.
 
 ## Step 4: verify the rebuild
 
-The install step automatically runs `clearFindAndRebuild()`, so all existing
-content should already be indexed in PostgreSQL.
-If the automatic rebuild
-failed (check the Zope log for warnings), you can run it manually.
+The install step catalogs the existing content when the old catalog held up to 5000 objects.
+The Zope log then shows `Rebuilt catalog: cataloged N existing objects`.
+
+A larger site needs one explicit rebuild after the install.
+The install runs in one transaction.
+Cataloging a large site in it would hold every object in memory.
+The Zope log shows a warning with the number of objects instead.
+Run the rebuild with the following script.
+It commits every 500 objects.
+Run the same script when the log shows that cataloging the existing content failed.
 
 Create a file called `rebuild.py`:
 
@@ -257,8 +265,9 @@ for blocked methods and their replacements.
 
 ### Object count is zero after migration
 
-The install step runs `clearFindAndRebuild()` automatically, but if that
-failed (check the Zope log), run it manually as described in Step 4 above.
+The install step leaves the rebuild to you when the old catalog held more than 5000 objects.
+Up to 1.0.0rc12, the install step never cataloged existing content.
+In both cases, run the rebuild script from Step 4.
 
 ### Addon indexes are missing
 
