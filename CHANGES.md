@@ -99,6 +99,14 @@
   left out as a whole. A group whose positive terms are all stop words is
   ignored with its negations. #298
 
+- The example runs on Plone 6.2: `example/constraints.txt` uses the 6.2
+  constraints instead of 6.1. `example/requirements.txt` installs
+  `zodb-pgjsonb[s3]`; without the extra, the example did not start,
+  because its `zope.conf` keeps large blobs in S3. The example README
+  starts Garage with the `s3` profile, says to recreate the example
+  database after an update, and notes that Chinese words are only found
+  with the BM25 variant. #199
+
 ## 1.0.0rc12 (2026-11-22)
 
 ### Fixed

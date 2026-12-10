@@ -21,18 +21,22 @@ jieba segmentation).
 cd example/
 ```
 
-### 1. Start PostgreSQL
+### 1. Start PostgreSQL and Garage
+
+The example keeps blobs of 1 MB and more in S3, served locally by
+[Garage](https://garagehq.deuxfleurs.fr/) (see `zope.conf`).
+The `s3` profile starts it together with PostgreSQL.
 
 **Standard (tsvector ranking):**
 
 ```bash
-docker compose up -d
+docker compose --profile s3 up -d
 ```
 
 **With BM25 ranking (recommended):**
 
 ```bash
-PG_IMAGE=tensorchord/vchord-suite:pg17-latest docker compose up -d
+PG_IMAGE=tensorchord/vchord-suite:pg17-latest docker compose --profile s3 up -d
 ```
 
 | Variant    | Image                                    | Search ranking               |
@@ -43,8 +47,13 @@ PG_IMAGE=tensorchord/vchord-suite:pg17-latest docker compose up -d
 Both expose PostgreSQL on **port 5433**. plone.pgcatalog auto-detects
 the BM25 extensions at startup -- no configuration changes needed.
 
-> **Switching later:** `docker compose down -v`, then restart with
-> the other image. A full catalog reindex is needed after switching.
+> **Switching later:** `docker compose --profile s3 down -v`, then restart
+> with the other image. A full catalog reindex is needed after switching.
+
+> **Updating the example:** the database holds only the seed content.
+> After pulling a newer version of the example, recreate it instead of
+> upgrading it: `docker compose --profile s3 down -v`, then repeat
+> steps 1, 2, 4 and 5.
 
 ### 2. Install dependencies
 
@@ -96,6 +105,12 @@ Try searching in different languages:
 - **English:** "volcano", "Mount Everest", "Amazon River"
 - **German:** "Vulkan", "Amazonas", "Mount Everest"
 - **Chinese:** "火山", "亚马逊河", "珠穆朗玛峰"
+
+Without the BM25 variant, Chinese text is indexed with the `simple`
+configuration, which does not split it into words.
+A word inside a longer run of Chinese characters, such as "火山",
+is then not found.
+The BM25 variant segments Chinese with jieba.
 
 Or via the REST API:
 
