@@ -609,6 +609,130 @@ def non_content_candidates(conn):
         return [(row["zoid"], row["path"]) for row in cur.fetchall()]
 
 
+def _content_at(site, catalog, zoid, path):
+    """The object at *path*, if it is the object of row *zoid* and content.
+
+    Returns None for a stale row: its path no longer resolves, or it
+    resolves to another object (a replaced tool, or one found by
+    acquisition).
+    """
+    try:
+        obj = site.unrestrictedTraverse(path, None)
+    except Exception:
+        return None
+    if obj is None:
+        return None
+    oid = getattr(aq_base(obj), "_p_oid", None)
+    if oid is None or u64(oid) != zoid:
+        return None
+    return obj if _is_catalogable(obj, catalog) else None
+
+
+# Rows with a path but incomplete catalog data (#301).  A full reindex from
+# an empty IndexRegistry kept the path and stored idx as NULL.  Early 1.0.0
+# betas wrote no parent_path and path_depth and kept object_provides: null
+# in idx.  Uncataloged rows and the zodb-pgjsonb#120 wipe have no path.
+_INCOMPLETE_ROWS_SQL = """
+SELECT zoid, path FROM object_state
+WHERE path IS NOT NULL
+  AND (idx IS NULL OR parent_path IS NULL OR path_depth IS NULL
+       OR jsonb_typeof(idx->'object_provides') <> 'array')
+ORDER BY path
+"""
+
+
+def incomplete_rows(conn):
+    """``(zoid, path)`` of rows with a path but incomplete catalog data."""
+    with conn.cursor() as cur:
+        cur.execute(_INCOMPLETE_ROWS_SQL)
+        return [(row["zoid"], row["path"]) for row in cur.fetchall()]
+
+
+def _recatalog_rows(catalog, site, rows, dry_run):
+    """Recatalog the *rows* that lead to their own content object."""
+    done, failed = [], []
+    for zoid, path in rows:
+        obj = _content_at(site, catalog, zoid, path)
+        if obj is None:
+            log.warning(
+                "repair_incomplete_rows: %s does not lead to the content of "
+                "row %d; left alone",
+                path,
+                zoid,
+            )
+            failed.append(path)
+            continue
+        if dry_run:
+            done.append(path)
+            continue
+        try:
+            # False when the write is refused: the IndexRegistry is empty
+            # and cannot be synced, see ensure_registry().
+            cataloged = catalog._set_pg_annotation(obj, path)
+        except Exception:
+            log.warning(
+                "repair_incomplete_rows: failed to catalog %s", path, exc_info=True
+            )
+            cataloged = False
+        (done if cataloged else failed).append(path)
+    return done, failed
+
+
+def repair_incomplete_rows(catalog, site, *, dry_run=False, batch_size=_REBUILD_BATCH):
+    """Recatalog rows that have a path but incomplete catalog data (#301).
+
+    Finds them in SQL: ``idx`` NULL, ``parent_path`` or ``path_depth``
+    NULL, or an ``object_provides`` in ``idx`` that is not a JSON array.
+    A row is recataloged only if its path leads to the object of the same
+    zoid and that object is content.  Other rows are logged, left alone and
+    returned as failed.  Commits every *batch_size* rows; idempotent, so an
+    interrupted run is simply repeated.  With ``dry_run=True`` it only
+    reports and writes nothing.
+
+    Returns:
+        RepairResult(checked, paths, failed)
+    """
+    pool = get_pool(catalog)
+    conn = pool.getconn()
+    try:
+        candidates = incomplete_rows(conn)
+    finally:
+        pool.putconn(conn)
+
+    jar = catalog._p_jar
+    paths, failed = [], []
+    with site_context(site):
+        for start in range(0, len(candidates), batch_size):
+            chunk = candidates[start : start + batch_size]
+            done, broken = _recatalog_rows(catalog, site, chunk, dry_run)
+            if dry_run:
+                jar.cacheMinimize()
+            else:
+                done, broken = _commit_batch(
+                    jar,
+                    done,
+                    broken,
+                    lambda chunk=chunk: _recatalog_rows(catalog, site, chunk, False),
+                )
+            paths.extend(done)
+            failed.extend(broken)
+
+    if paths and not dry_run:
+        conn = pool.getconn()
+        try:
+            analyze_object_state(conn)
+        finally:
+            pool.putconn(conn)
+    log.info(
+        "repair_incomplete_rows: %d candidates, %d %s, %d failed",
+        len(candidates),
+        len(paths),
+        "would be recataloged" if dry_run else "recataloged",
+        len(failed),
+    )
+    return RepairResult(len(candidates), paths, failed)
+
+
 # Weight 'C' in searchable_text comes only from the Tika merge
 # (pgcatalog_merge_extracted_text); title is A, description B, body D.
 _LOST_EXTRACTION_SQL = """

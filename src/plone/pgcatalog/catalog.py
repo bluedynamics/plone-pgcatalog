@@ -66,6 +66,7 @@ from plone.pgcatalog.query import _MAX_PATHS
 from plone.pgcatalog.query import apply_security_filters
 from plone.pgcatalog.search import _PendingBrain
 from plone.pgcatalog.search import _run_search
+from plone.pgcatalog.startup import ensure_registry
 from Products.CMFCore.indexing import filterTemporaryItems
 from Products.CMFCore.permissions import AccessInactivePortalContent
 from Products.CMFCore.utils import _checkPermission
@@ -514,6 +515,14 @@ class PlonePGCatalogTool(UniqueObject, Folder):
             )
             return False
 
+        if not ensure_registry(self):
+            log.error(
+                "_set_pg_annotation: IndexRegistry is empty, not cataloging %s: "
+                "an idx from an empty registry removes it from the catalog (#301)",
+                uid,
+            )
+            return False
+
         zoid = self._obj_to_zoid(obj)
 
         wrapper = self._wrap_object(obj)
@@ -590,6 +599,9 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         # A detached object falls through so that _set_pg_annotation refuses
         # it with the single non-rooted-path warning (#290).
         if not self.__url(obj).startswith("/"):
+            return False
+        # An empty registry extracts nothing; the full path refuses (#301).
+        if not ensure_registry(self):
             return False
 
         # effectiveRange is a view on the effective and expires keys and is

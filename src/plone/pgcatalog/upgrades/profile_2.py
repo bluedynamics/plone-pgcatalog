@@ -9,6 +9,8 @@ access (descriptors on Implicit classes receive bare ``self``).
 See ``docs/plans/2026-04-15-wrap-catalog-indexes-attr.md`` (#137).
 """
 
+from Acquisition import aq_base
+
 import logging
 
 
@@ -22,8 +24,9 @@ def migrate_catalog_indexes(context, *, _test_inject_jar=False):
     GenericSetup environment (in which case the Plone catalog is resolved
     to its ``_catalog`` shim).
 
-    Idempotent.  Marks the instance persistent-dirty so ZODB commits
-    capture the rename and the ``__parent__`` pointer.
+    Idempotent: a migrated compat is not written again.  Marks the
+    instance persistent-dirty so ZODB commits capture the rename and the
+    ``__parent__`` pointer.
 
     The ``_test_inject_jar`` kwarg is a test-only escape hatch: when True
     and the compat has no ``_p_jar``, a no-op jar is attached so that
@@ -36,6 +39,9 @@ def migrate_catalog_indexes(context, *, _test_inject_jar=False):
         log.warning("migrate_catalog_indexes: no _CatalogCompat found; skipping")
         return
 
+    # A ghost's __dict__ is empty, and setting _p_changed on it would load
+    # the stored state over the changes below (#301).
+    compat._p_activate()
     state = compat.__dict__
     mutated = False
 
@@ -69,7 +75,7 @@ def migrate_catalog_indexes(context, *, _test_inject_jar=False):
         )
 
     # -- Ensure __parent__ is set so aq_parent() can find the tool -------
-    if catalog is not None and state.get("__parent__") is not catalog:
+    if catalog is not None and aq_base(state.get("__parent__")) is not aq_base(catalog):
         state["__parent__"] = catalog
         mutated = True
         log.info("migrate_catalog_indexes: set __parent__ on compat")

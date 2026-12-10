@@ -219,6 +219,50 @@ transaction.commit()
 
 A full `clearFindAndRebuild()` removes these rows too.
 
+(repair-incomplete-rows)=
+
+## Repair sites upgraded from profile version 1
+
+Sites that started on an early 1.0.0 beta can have two kinds of damaged rows ([#301](https://github.com/bluedynamics/plone-pgcatalog/issues/301)):
+
+- Rows written by early betas have no `parent_path` and `path_depth`.
+  Path queries with a depth skip them.
+  Folder contents and navigation show nothing.
+- On such a site, the upgrade step to profile version 2 could leave `_catalog` unchanged.
+  The index registry then stayed empty after every start.
+  The startup log shows `Failed to sync IndexRegistry from portal_catalog` at every start.
+  Every full reindex in that state removed the object from the catalog: its row kept the `path` and lost `idx`.
+
+The first start after the update fills the `allowed_roles` and `meta` columns of the rows from early betas.
+Anonymous users find these objects again.
+
+The upgrade step to profile version 10 repairs the rest.
+It migrates `_catalog` again.
+Then it recatalogs the rows that have a `path` but incomplete catalog data:
+
+- `idx` is NULL.
+- `parent_path` or `path_depth` is NULL.
+- `idx` holds an `object_provides` that is not a list.
+
+A row is recataloged only if its path leads to the object of the same row and that object is content.
+The step logs every other row as not repaired and leaves it alone.
+If the step reports rows it did not repair, run a full `clearFindAndRebuild()`.
+
+To list the rows first, or to run the repair from a script:
+
+```python
+from plone.pgcatalog.maintenance import repair_incomplete_rows
+
+result = repair_incomplete_rows(portal.portal_catalog, portal, dry_run=True)
+print(result.checked, len(result.paths), result.failed)
+```
+
+Without `dry_run`, the function commits every 500 rows.
+
+plone.pgcatalog no longer writes an `idx` from an empty index registry.
+It syncs the registry from the catalog first.
+If that fails, it refuses the write and logs an error.
+
 (undo-follow-up)=
 
 ## Catalog after undo (undo.process_queue)
@@ -316,9 +360,10 @@ A call that names `SearchableText` or `path` reindexes the object completely, se
 | `reindexIndex("name")` | No (single key) | Yes (ZODB load) | ~5 ms/obj, ~15 ms/obj for `SearchableText` and `path` | Single index changed, new indexer deployed |
 | `repair_uncataloged()` | No | Yes | ~15 ms per repaired object | Content missing from listings and search but present in the ZODB |
 | `remove_detached_rows()` | Yes (affected rows only) | No | One SQL statement | Deleted content is still found by UID or type queries, and the row's `path` holds only an id |
+| `repair_incomplete_rows()` | No | No (affected rows only) | ~15 ms per repaired object | Rows have a `path` but no `idx`, `parent_path` or `path_depth` (sites upgraded from profile version 1) |
 | `undo.process_queue()` | No | No (queued rows only) | 1–3 ms per security row, ~15 ms per recataloged object | Rows an undo hid are still queued (Catalog tab shows the count) |
 
-**`clearFindAndRebuild()`** NULLs all catalog columns (path, idx,
+**`clearFindAndRebuild()`** sets all catalog columns to NULL (path, idx,
 searchable_text, backend extras), then traverses the entire portal tree
 from the `ISiteRoot` breadth-first and calls `catalog_object()` on every
 object found—including discussion items on content objects (when

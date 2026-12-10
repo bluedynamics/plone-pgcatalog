@@ -1,0 +1,20 @@
+<configure
+    xmlns="http://namespaces.zope.org/zope"
+    xmlns:gs="http://namespaces.zope.org/genericsetup"
+    i18n_domain="plone.pgcatalog"
+    >
+
+  <gs:upgradeStep
+      profile="plone.pgcatalog:default"
+      source="9"
+      destination="10"
+      title="Repair sites upgraded from profile version 1"
+      description="Migrate _catalog again, as the 1 to 2 step changed
+                   nothing when it was a ghost, and recatalog rows with
+                   incomplete catalog data: no idx, no parent_path or
+                   path_depth, or object_provides that is not a list.
+                   See #301."
+      handler=".profile_10.repair_incomplete_catalog"
+      />
+
+</configure>

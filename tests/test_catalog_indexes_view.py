@@ -258,6 +258,68 @@ class TestProfileUpgradeV1ToV2:
         assert compat._raw_indexes is legacy
         assert "indexes" not in compat.__dict__
 
+    def test_migrate_loads_a_ghost_first(self):
+        """#301: a ghost's ``__dict__`` is empty, and the step changed nothing.
+
+        Setting ``_p_changed`` on the ghost then loaded the stored state
+        over the step's changes, and the profile version moved on.  The
+        compat is reached the way GenericSetup reaches it, through the
+        setup tool's site: that path does not load the ghost on its own.
+        """
+        from OFS.Folder import Folder
+        from plone.pgcatalog.catalog import PlonePGCatalogTool
+        from plone.pgcatalog.maintenance import _CatalogCompat
+        from plone.pgcatalog.upgrades.profile_2 import migrate_catalog_indexes
+
+        import transaction
+        import ZODB
+
+        db = ZODB.DB(None)
+        try:
+            tm = transaction.TransactionManager()
+            conn = db.open(tm)
+            site = Folder("plone")
+            tool = PlonePGCatalogTool.__new__(PlonePGCatalogTool)
+            compat = _CatalogCompat.__new__(_CatalogCompat)
+            compat.__dict__["indexes"] = PersistentMapping({"portal_type": "x"})
+            tool._catalog = compat
+            site.portal_catalog = tool
+            site.portal_setup = Folder("portal_setup")
+            conn.root()["plone"] = site
+            tm.commit()
+            compat._p_invalidate()
+            assert compat._p_status == "ghost"
+
+            migrate_catalog_indexes(site.portal_setup)
+            tm.commit()
+            conn.close()
+
+            stored = db.open(tm).root()["plone"].portal_catalog._catalog
+            stored._p_activate()
+            assert sorted(stored.__dict__) == ["__parent__", "_raw_indexes"]
+            assert dict(stored._raw_indexes) == {"portal_type": "x"}
+        finally:
+            db.close()
+
+    def test_rerun_on_migrated_compat_writes_nothing(self):
+        """Step 10 runs the migration again (#301): a migrated site stays clean."""
+        from OFS.Folder import Folder
+        from plone.pgcatalog.catalog import PlonePGCatalogTool
+        from plone.pgcatalog.maintenance import _CatalogCompat
+        from plone.pgcatalog.upgrades.profile_2 import migrate_catalog_indexes
+
+        site = Folder("plone")
+        tool = PlonePGCatalogTool.__new__(PlonePGCatalogTool)
+        site.portal_catalog = tool
+        compat = _CatalogCompat(parent=tool)
+        tool._catalog = compat
+        site.portal_setup = Folder("portal_setup")
+        compat._p_jar = mock.Mock()
+
+        migrate_catalog_indexes(site.portal_setup)
+
+        compat._p_jar.register.assert_not_called()
+
 
 # ── Self-healing property survives unmigrated legacy state ──────────────
 
