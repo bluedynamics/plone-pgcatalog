@@ -254,7 +254,7 @@ If anything goes wrong, you can restore the original state.
 If you run into issues after migration, here are the most common problems
 and how to resolve them.
 
-### "NotImplementedError: PlonePGCatalogTool.getAllBrains() is not supported"
+### "NotImplementedError: PlonePGCatalogTool.searchAll() is not supported"
 
 Code that calls ZCatalog internal methods needs updating.
 `PlonePGCatalogTool` does not inherit from ZCatalog and blocks methods

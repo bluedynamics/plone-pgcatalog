@@ -66,6 +66,7 @@ from plone.pgcatalog.query import _MAX_PATHS
 from plone.pgcatalog.query import apply_security_filters
 from plone.pgcatalog.search import _PendingBrain
 from plone.pgcatalog.search import _run_search
+from plone.pgcatalog.search import iter_all_brains
 from plone.pgcatalog.startup import ensure_registry
 from Products.CMFCore.indexing import filterTemporaryItems
 from Products.CMFCore.permissions import AccessInactivePortalContent
@@ -140,7 +141,6 @@ class PlonePGCatalogTool(UniqueObject, Folder):
     # Methods MUST be defined in the class body (not via post-hoc setattr)
     # because ObjectManager.__class_init__ calls InitializeClass at class
     # creation time, before module-level code after the class block runs.
-    getAllBrains = _make_unsupported("getAllBrains", _UNSUPPORTED["getAllBrains"])
     security.declareProtected(search_zcatalog, "getAllBrains")
     searchAll = _make_unsupported("searchAll", _UNSUPPORTED["searchAll"])
     security.declareProtected(search_zcatalog, "searchAll")
@@ -901,6 +901,22 @@ class PlonePGCatalogTool(UniqueObject, Folder):
                 results = CatalogSearchResults(all_brains)
 
         return results
+
+    def getAllBrains(self):
+        # Every cataloged object, without security filtering, as in
+        # ZCatalog.getAllBrains() (#276).  No docstring on purpose: like
+        # ZCatalog's method, it must not be published over the web.
+        #
+        # The pending store is copied at the first step.  A commit during
+        # the iteration empties it, and the processor pops keys from each
+        # ``idx`` it writes, so the copy holds its own ``idx`` dicts.
+        pending = {
+            zoid: None
+            if data is None
+            else {"path": data.get("path"), "idx": dict(data.get("idx") or {})}
+            for zoid, data in _get_pending().items()
+        }
+        yield from iter_all_brains(self, self._get_pg_read_connection, pending)
 
     def _unrestrictedSearchResults(self, REQUEST=None, **kw):
         """Like unrestrictedSearchResults, without processQueue().

@@ -9,6 +9,7 @@ actually arrives in PostgreSQL with correct catalog columns, paths,
 and searchable text.
 """
 
+from Acquisition import aq_base
 from DateTime import DateTime
 from datetime import UTC
 from plone.app.testing import login
@@ -27,6 +28,7 @@ from zope.intid.interfaces import IIntIds
 from zope.lifecycleevent import ObjectModifiedEvent
 from zope.pytestlayer import fixture
 
+import inspect
 import pytest
 import transaction
 
@@ -4209,3 +4211,115 @@ class TestNulBytes(_PGLayerTest):
         # A server-side error used to leave the transaction aborted, and
         # this query raised InFailedSqlTransaction.
         catalog(portal_type="Document")
+
+
+class TestGetAllBrains(_PGLayerTest):
+    """``getAllBrains()`` yields every cataloged object, as ZCatalog (#276)."""
+
+    def _docs(self, pg_functional, *ids, commit=True):
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        for id_ in ids:
+            portal.invokeFactory("Document", id_, title=f"Title {id_}")
+        if commit:
+            transaction.commit()
+        return portal
+
+    def _cataloged_paths(self, pg_functional):
+        rows = _query_pg(
+            pg_functional, "SELECT path FROM object_state WHERE idx IS NOT NULL"
+        )
+        return sorted(row[0] for row in rows)
+
+    def test_yields_every_cataloged_object_once(self, pg_functional, monkeypatch):
+        portal = self._docs(pg_functional, "all-a", "all-b", "all-c")
+        monkeypatch.setattr("plone.pgcatalog.search._ALL_BRAINS_BATCH", 2)
+
+        paths = [b.getPath() for b in portal.portal_catalog.getAllBrains()]
+
+        assert sorted(paths) == self._cataloged_paths(pg_functional)
+        assert "/plone/all-c" in paths
+
+    def test_not_cataloged_objects_are_absent(self, pg_functional):
+        portal = self._docs(pg_functional, "all-a")
+
+        paths = {b.getPath() for b in portal.portal_catalog.getAllBrains()}
+
+        assert "/plone/acl_users" not in paths
+        assert "/plone/portal_catalog" not in paths
+
+    def test_generator_without_docstring(self, pg_functional):
+        """No docstring: ZPublisher does not publish it, as ZCatalog's."""
+        catalog = pg_functional["portal"].portal_catalog
+
+        assert inspect.isgenerator(catalog.getAllBrains())
+        assert catalog.getAllBrains.__doc__ is None
+
+    def test_object_and_metadata(self, pg_functional):
+        portal = self._docs(pg_functional, "all-a")
+
+        (brain,) = [
+            b
+            for b in portal.portal_catalog.getAllBrains()
+            if b.getPath() == "/plone/all-a"
+        ]
+
+        assert aq_base(brain.getObject()) is aq_base(portal["all-a"])
+        assert brain.Title == "Title all-a"
+
+    def test_objects_of_the_current_transaction(self, pg_functional):
+        portal = self._docs(pg_functional, "all-old", "all-gone")
+        self._docs(pg_functional, "all-new", commit=False)
+        portal.manage_delObjects(["all-gone"])
+        portal["all-old"].title = "Changed"
+        portal["all-old"].reindexObject()
+
+        brains = {b.getPath(): b for b in portal.portal_catalog.getAllBrains()}
+        paths = [b.getPath() for b in portal.portal_catalog.getAllBrains()]
+
+        assert len(paths) == len(set(paths))
+        assert "/plone/all-gone" not in brains
+        new = brains["/plone/all-new"].getObject()
+        assert aq_base(new) is aq_base(portal["all-new"])
+        assert brains["/plone/all-new"].Title == "Title all-new"
+        assert brains["/plone/all-old"].Title == "Changed"
+
+    def test_final_importer_with_intermediate_commits(self, pg_functional, monkeypatch):
+        """What plone.exportimport's FinalImporter.do_import() does.
+
+        It walks ``getAllBrains()`` after an import whose last objects are
+        not committed yet, and commits every ``commit_after`` objects
+        while it iterates.
+        """
+        from Products.CMFCore.indexing import processQueue
+
+        portal = self._docs(pg_functional, "imp-1", "imp-2")
+        self._docs(pg_functional, "imp-3", "imp-4", "imp-5", commit=False)
+        monkeypatch.setattr("plone.pgcatalog.search._ALL_BRAINS_BATCH", 2)
+
+        processQueue()
+        visited = []
+        for path in (b.getPath() for b in portal.portal_catalog.getAllBrains()):
+            obj = portal.unrestrictedTraverse(path)
+            visited.append("/".join(obj.getPhysicalPath()))
+            if len(visited) % 2 == 0:
+                transaction.commit()
+        transaction.commit()
+
+        assert len(visited) == len(set(visited))
+        assert sorted(visited) == self._cataloged_paths(pg_functional)
+        assert {f"/plone/imp-{i}" for i in range(1, 6)} <= set(visited)
+
+    def test_metadata_of_pending_objects_survives_a_commit(self, pg_functional):
+        """The processor pops keys from each ``idx`` it writes at commit."""
+        self._docs(pg_functional, "all-old")
+        portal = self._docs(pg_functional, "all-new", commit=False)
+
+        brains = portal.portal_catalog.getAllBrains()
+        first = next(brains)
+        transaction.commit()
+        rest = {b.getPath(): b for b in brains}
+
+        assert first.getPath() == "/plone/all-old"
+        # Only ``@meta`` restores the type; the top-level idx value is a string.
+        assert isinstance(rest["/plone/all-new"].effective, DateTime)

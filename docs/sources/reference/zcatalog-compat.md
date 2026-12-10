@@ -15,6 +15,7 @@ These methods behave identically to their ZCatalog counterparts:
 | `searchResults(**kw)` | Search ZCatalog | Query the catalog with security filters |
 | `__call__(**kw)` | Search ZCatalog | Alias for `searchResults()` |
 | `unrestrictedSearchResults(**kw)` | Private | Query without security filters |
+| `getAllBrains()` | Search ZCatalog | Generator over every cataloged object, without security filters (see {ref}`zcatalog-compat-get-all-brains`) |
 | `catalog_object(obj, uid, idxs)` | Manage ZCatalog Entries | Index an object |
 | `uncatalog_object(uid)` | Manage ZCatalog Entries | Remove an object from the catalog |
 | `refreshCatalog(clear)` | Manage ZCatalog Entries | Re-catalog all objects |
@@ -32,6 +33,22 @@ These methods behave identically to their ZCatalog counterparts:
 | `uniqueValuesFor(name)` | Search ZCatalog | Unique values for an index |
 | `getIndexObjects()` | Manage ZCatalogIndex Entries | List of index objects |
 
+(zcatalog-compat-get-all-brains)=
+
+## `getAllBrains()`
+
+`getAllBrains()` yields a brain for every cataloged object, without security filters, as ZCatalog does.
+It reads the committed rows in batches of 1000.
+A brain loads `idx` and `meta` when you first read its metadata.
+
+Objects cataloged in the current transaction appear with their current path.
+Objects uncataloged in the current transaction do not appear.
+The caller may commit while it iterates, as plone.exportimport does.
+Descendants of a subtree moved in the current transaction keep their old path until the commit, as in `searchResults()`.
+
+The method has no docstring.
+Zope does not publish it over the web, as with ZCatalog.
+
 ## Blocked methods
 
 These ZCatalog methods are not supported.
@@ -39,7 +56,6 @@ They raise `NotImplementedError` with a guidance message.
 
 | Method | Migration Path |
 |---|---|
-| `getAllBrains()` | Use `searchResults()` or direct PostgreSQL queries |
 | `searchAll()` | Use `searchResults()` or direct PostgreSQL queries |
 | `getobject()` | Use `brain.getObject()` instead |
 | `getMetadataForUID()` | Metadata is in the `idx` JSONB column -- use `searchResults()` |
