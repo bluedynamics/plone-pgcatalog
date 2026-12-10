@@ -131,3 +131,19 @@ The `AttributeError` for unknown attributes is intentional:
 `getObject()`, loading the real content object.
 Returning `None` instead
 would cause `plone.restapi` and listing views to display `None` values.
+
+(zcatalog-compat-nul)=
+
+## Null characters
+
+PostgreSQL `text` and `jsonb` values cannot hold the null character `\x00` (NUL).
+The catalog removes it from every string it stores: index values, metadata, the searchable text, and the text that Tika extracts.
+ZCatalog stores such values unchanged.
+
+The content object keeps its value.
+zodb-json-codec escapes NUL characters in the object state.
+A brain returns the value without them.
+For a title `"a\x00b"`, `brain.Title` is `"ab"`.
+
+Query values lose their NUL characters the same way.
+A query for `Title="a\x00b"` finds that content, and so does `Title="ab"`.

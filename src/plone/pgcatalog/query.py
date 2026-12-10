@@ -15,6 +15,7 @@ from plone.pgcatalog.columns import IndexType
 from plone.pgcatalog.columns import resolve_date_bound as _resolve_date_bound
 from plone.pgcatalog.columns import validate_identifier
 from plone.pgcatalog.utils import get_current_language
+from plone.pgcatalog.utils import strip_nul
 from Products.ZCTextIndex.ParseTree import ParseError
 from Products.ZCTextIndex.QueryParser import QueryParser
 from psycopg.types.json import Json
@@ -714,6 +715,11 @@ class _QueryBuilder:
     }
 
     def _process_index(self, name, raw):
+        # PostgreSQL text and jsonb values cannot hold NUL.  The write side
+        # removes it from every stored value, so the query value matches
+        # only without it (#305).  Translators get the cleaned value too.
+        raw = strip_nul(raw)
+
         # IPGIndexTranslator takes priority (e.g. DateRecurringIndex with
         # rrule logic).  These fields may ALSO be in the IndexRegistry
         # (for ZMI display and auto-index creation), but the translator
@@ -1032,7 +1038,7 @@ class _QueryBuilder:
             # SearchableText → delegate to active search backend.
             from plone.pgcatalog.backends import get_backend
 
-            lang_codes = language_codes(self._query.get("Language"))
+            lang_codes = language_codes(strip_nul(self._query.get("Language")))
             if not lang_codes:
                 # Try getting the current language from the environment
                 lang_codes = language_codes(get_current_language())

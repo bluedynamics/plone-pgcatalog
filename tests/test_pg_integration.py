@@ -4138,3 +4138,74 @@ class TestIncompleteRowsUpgradeStep(_PGLayerTest):
             Path(plone.pgcatalog.__file__).parent / "profiles/default/metadata.xml"
         ).read_text()
         assert "<version>10</version>" in metadata
+
+
+class TestNulBytes(_PGLayerTest):
+    """Content and queries with NUL characters work (#305).
+
+    PostgreSQL text and jsonb values cannot hold NUL.  The catalog stores
+    and queries every value without it; the object keeps its value.
+    """
+
+    def _doc(self, pg_functional):
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory(
+            "Document",
+            "nul-doc",
+            title="a\x00b",
+            description="x\x00y",
+            subject=("t\x00g",),
+        )
+        transaction.commit()
+        return portal["nul-doc"]
+
+    def test_content_with_nul_is_saved(self, pg_functional):
+        self._doc(pg_functional)
+
+        idx = _idx_of(pg_functional, "/plone/nul-doc")
+        assert idx["Title"] == "ab"
+        assert idx["Subject"] == ["tg"]
+
+    def test_brain_metadata_has_no_nul(self, pg_functional):
+        self._doc(pg_functional)
+        catalog = pg_functional["portal"].portal_catalog
+
+        (brain,) = catalog(path="/plone/nul-doc")
+        assert brain.Title == "ab"
+        assert brain.Description == "xy"
+
+    def test_query_with_and_without_nul_finds_it(self, pg_functional):
+        self._doc(pg_functional)
+        catalog = pg_functional["portal"].portal_catalog
+
+        for query in (
+            {"Subject": "t\x00g"},
+            {"Subject": "tg"},
+            {"SearchableText": "a\x00b"},
+            {"SearchableText": "ab"},
+            {"Title": "a\x00b"},
+        ):
+            assert [b.getId for b in catalog(**query)] == ["nul-doc"], query
+
+    def test_partial_reindex_with_nul(self, pg_functional):
+        doc = self._doc(pg_functional)
+
+        doc.title = "c\x00d"
+        doc.reindexObject(idxs=["Title"])
+        transaction.commit()
+
+        assert _idx_of(pg_functional, "/plone/nul-doc")["Title"] == "cd"
+
+    def test_queries_with_nul_leave_the_transaction_usable(self, pg_functional):
+        catalog = pg_functional["portal"].portal_catalog
+
+        for query in (
+            {"SearchableText": "a\x00b"},
+            {"portal_type": "Doc\x00"},
+            {"Subject": "x\x00"},
+        ):
+            assert len(catalog(**query)) == 0, query
+        # A server-side error used to leave the transaction aborted, and
+        # this query raised InFailedSqlTransaction.
+        catalog(portal_type="Document")

@@ -4,6 +4,19 @@
 
 ### Fixed
 
+- Content with a NUL character (`\x00`) in a cataloged value could not
+  be saved. The commit failed with `DataError`. A bulk import aborted
+  its transaction. A query value with a NUL failed the same way:
+  `@@search?SearchableText=a%00b` returned an error, also for anonymous
+  visitors. PostgreSQL text and JSONB values cannot hold NUL. The
+  catalog now removes it from every value it stores and from every
+  query value. A query with a NUL then finds the content. The object
+  keeps its value. Brains return the value without NUL. #305
+
+- The Tika worker failed on documents whose extracted text contains NUL
+  characters. Their content stayed unsearchable. The worker now removes
+  NUL before it merges the text. #278
+
 - Sites upgraded from profile version 1 (early 1.0.0 betas) stayed
   broken after the upgrade: empty folder contents and navigation, no
   results for anonymous users, and an error in the log at every start.
