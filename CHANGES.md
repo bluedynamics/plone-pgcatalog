@@ -4,6 +4,32 @@
 
 ### Fixed
 
+- Sites upgraded from profile version 1 (early 1.0.0 betas) stayed
+  broken after the upgrade: empty folder contents and navigation, no
+  results for anonymous users, and an error in the log at every start.
+  #301
+  - The upgrade step to profile version 2 changed nothing when
+    `_catalog` was a ghost, and the profile version moved on. The
+    startup sync of the IndexRegistry then failed at every start. The
+    step now loads `_catalog` first. The startup sync now runs with the
+    site set, which also covers a `_catalog` the step left unchanged.
+  - With an empty IndexRegistry, every full reindex stored `idx` as NULL
+    and removed the object from the catalog. A catalog write now syncs
+    an empty registry from the catalog first. If that fails, the write
+    is refused and logged as an error.
+  - The startup backfill of `object_provides`, `allowed_roles` and
+    `meta` stopped at the first row with `object_provides: null`, at
+    every start. It now skips values of the wrong JSON type, and a
+    failing column no longer stops the others. A row with an empty list
+    no longer makes the backfill loop forever.
+  - The upgrade step to profile version 10 migrates `_catalog` again.
+    It recatalogs rows that have a `path` but no `idx`, no
+    `parent_path` or `path_depth`, or an `object_provides` that is not a
+    list. Early betas wrote rows without `parent_path` and `path_depth`,
+    which depth path queries skip. A row is recataloged only if its path
+    leads to its own content object. `maintenance.repair_incomplete_rows()`
+    does the same from a script and has a dry run.
+
 - `clearFindAndRebuild()` cataloged every object below the site again,
   since the memory-flat rebuild of 1.0.0b24: tools, PAS plugins, actions,
   the catalog itself and its lexicons. Their rows have no metadata. Folder

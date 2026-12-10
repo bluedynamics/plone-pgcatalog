@@ -2700,16 +2700,6 @@ class TestRepairUpgradeStep(_PGLayerTest):
         )
         profile_4.repair_uncataloged_content(portal["portal_setup"])
 
-    def test_profile_version_is_9(self):
-        from pathlib import Path
-
-        import plone.pgcatalog
-
-        metadata = (
-            Path(plone.pgcatalog.__file__).parent / "profiles/default/metadata.xml"
-        ).read_text()
-        assert "<version>9</version>" in metadata
-
 
 class TestPendingBrainSecurity(_PGLayerTest):
     """#291: reindexObjectSecurity must see pasted children as wrapped objects."""
@@ -3882,3 +3872,269 @@ class TestUndoHistoryFree(_PGLayerTest):
             "/plone/hf-doc",
             True,
         )
+
+
+# ---------------------------------------------------------------------------
+# Sites upgraded from profile version 1 (#301)
+# ---------------------------------------------------------------------------
+
+
+def _make_legacy_compat(portal):
+    """Put the catalog's ``_catalog`` back into its profile v1 shape.
+
+    That is the state a site keeps when the 1 -> 2 step ran on a ghost:
+    the index mapping under ``indexes`` and no ``__parent__``.
+    """
+    from Acquisition import aq_base
+
+    compat = aq_base(portal["portal_catalog"])._catalog
+    compat._p_activate()
+    state = compat.__dict__
+    state["indexes"] = state.pop("_raw_indexes")
+    state.pop("__parent__", None)
+    compat._p_changed = True
+    transaction.commit()
+    return compat
+
+
+def _empty_registry(monkeypatch):
+    """Empty the IndexRegistry, as on a site whose startup sync failed.
+
+    Translator registration is recorded instead of done: global utilities
+    would leak into later tests.
+    """
+    from plone.pgcatalog import startup
+    from plone.pgcatalog.columns import get_registry
+
+    registry = get_registry()
+    monkeypatch.setattr(registry, "_indexes", {})
+    monkeypatch.setattr(registry, "_metadata", set())
+    translators = []
+    monkeypatch.setattr(startup, "_register_dri_translators", translators.append)
+    monkeypatch.setattr(startup, "_register_driri_translators", translators.append)
+    return registry, translators
+
+
+def _idx_of(pg_functional, path):
+    rows = _query_pg(
+        pg_functional, "SELECT idx FROM object_state WHERE path = %s", (path,)
+    )
+    return rows[0][0]
+
+
+class TestEmptyRegistryGuard(_PGLayerTest):
+    """An idx extracted from an empty registry is never written (#301).
+
+    It is ``{}``, which the processor stores as NULL: every full reindex
+    removed the object from the catalog.
+    """
+
+    def _doc(self, pg_functional, name):
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory("Document", name, title="Guarded")
+        transaction.commit()
+        return portal[name]
+
+    def test_full_reindex_syncs_empty_registry(self, pg_functional, monkeypatch):
+        doc = self._doc(pg_functional, "guard-doc")
+        registry, translators = _empty_registry(monkeypatch)
+
+        doc.reindexObject()
+        transaction.commit()
+
+        assert _idx_of(pg_functional, "/plone/guard-doc")["portal_type"] == "Document"
+        assert "portal_type" in registry
+        assert "Title" in registry.metadata
+        assert len(translators) == 2
+
+    def test_partial_reindex_syncs_empty_registry(self, pg_functional, monkeypatch):
+        doc = self._doc(pg_functional, "guard-partial")
+        _empty_registry(monkeypatch)
+
+        doc.title = "Renamed"
+        doc.reindexObject(idxs=["Title"])
+        transaction.commit()
+
+        assert _idx_of(pg_functional, "/plone/guard-partial")["Title"] == "Renamed"
+
+    def test_write_refused_when_registry_stays_empty(
+        self, pg_functional, monkeypatch, caplog
+    ):
+        from plone.pgcatalog.columns import IndexRegistry
+
+        doc = self._doc(pg_functional, "guard-refused")
+        _empty_registry(monkeypatch)
+        monkeypatch.setattr(IndexRegistry, "sync_from_catalog", lambda self, cat: None)
+
+        with caplog.at_level("ERROR"):
+            doc.reindexObject()
+            transaction.commit()
+
+        assert _idx_of(pg_functional, "/plone/guard-refused")["portal_type"] == (
+            "Document"
+        )
+        assert "IndexRegistry is empty" in caplog.text
+
+    def test_startup_sync_with_unmigrated_compat(
+        self, pg_functional, monkeypatch, caplog
+    ):
+        """The startup sync found no catalog from a compat without __parent__.
+
+        At startup no site hook is set, so ``getSite()`` cannot help either.
+        """
+        from plone.pgcatalog.startup import _sync_registry_from_db
+        from zope.component.hooks import site as site_context
+
+        _make_legacy_compat(pg_functional["portal"])
+        registry, _ = _empty_registry(monkeypatch)
+
+        with site_context(None), caplog.at_level("ERROR"):
+            _sync_registry_from_db(pg_functional["zodbDB"])
+
+        assert "Failed to sync" not in caplog.text
+        assert "portal_type" in registry
+
+
+def _make_beta_row(pg_functional, path):
+    """Shape a cataloged row like one written by an early 1.0.0 beta."""
+    _execute_pg(
+        pg_functional,
+        "UPDATE object_state SET parent_path = NULL, path_depth = NULL, "
+        "object_provides = NULL, "
+        "idx = idx || '{\"object_provides\": null}'::jsonb WHERE path = %s",
+        (path,),
+    )
+
+
+def _wipe_idx(pg_functional, path):
+    """What a full reindex from an empty registry left: path, but no idx."""
+    _execute_pg(
+        pg_functional,
+        "UPDATE object_state SET idx = NULL, searchable_text = NULL WHERE path = %s",
+        (path,),
+    )
+
+
+def _row_shape(pg_functional, path):
+    rows = _query_pg(
+        pg_functional,
+        "SELECT parent_path, path_depth, idx IS NOT NULL, "
+        "idx ? 'object_provides', object_provides IS NOT NULL "
+        "FROM object_state WHERE path = %s",
+        (path,),
+    )
+    return rows[0]
+
+
+class TestIncompleteRowsUpgradeStep(_PGLayerTest):
+    """The 9 -> 10 step repairs sites upgraded from profile version 1 (#301)."""
+
+    def _content(self, pg_functional):
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory("Folder", "beta-folder", title="Folder")
+        portal["beta-folder"].invokeFactory("Document", "beta-doc", title="Doc")
+        portal.invokeFactory("Document", "wiped-doc", title="Wiped")
+        transaction.commit()
+        _make_beta_row(pg_functional, "/plone/beta-folder")
+        _make_beta_row(pg_functional, "/plone/beta-folder/beta-doc")
+        _wipe_idx(pg_functional, "/plone/wiped-doc")
+        pg_functional["pgTestDB"].connection.commit()
+        transaction.abort()  # a new read snapshot sees the damage
+        return portal
+
+    def test_step_recatalogs_incomplete_rows(self, pg_functional):
+        from plone.pgcatalog.upgrades.profile_10 import repair_incomplete_catalog
+
+        portal = self._content(pg_functional)
+        catalog = portal["portal_catalog"]
+        found = catalog(path={"query": "/plone/beta-folder", "depth": 1})
+        assert [b.getId for b in found] == []
+
+        repair_incomplete_catalog(portal["portal_setup"])
+        transaction.commit()
+
+        complete = ("/plone", 2, True, False, True)
+        assert _row_shape(pg_functional, "/plone/beta-folder") == complete
+        assert _row_shape(pg_functional, "/plone/wiped-doc") == complete
+        assert _row_shape(pg_functional, "/plone/beta-folder/beta-doc") == (
+            "/plone/beta-folder",
+            3,
+            True,
+            False,
+            True,
+        )
+        found = catalog(path={"query": "/plone/beta-folder", "depth": 1})
+        assert [b.getId for b in found] == ["beta-doc"]
+
+    def test_step_migrates_ghost_compat(self, pg_functional):
+        from plone.pgcatalog.upgrades.profile_10 import repair_incomplete_catalog
+
+        portal = pg_functional["portal"]
+        compat = _make_legacy_compat(portal)
+        compat._p_invalidate()
+
+        repair_incomplete_catalog(portal["portal_setup"])
+        transaction.commit()
+
+        compat._p_invalidate()
+        compat._p_activate()
+        assert sorted(compat.__dict__) == ["__parent__", "_raw_indexes", "schema"]
+
+    def test_stale_row_is_left_and_reported(self, pg_functional):
+        """A row whose path leads to another object is not recataloged."""
+        from plone.pgcatalog.maintenance import repair_incomplete_rows
+
+        portal = self._content(pg_functional)
+        _execute_pg(
+            pg_functional,
+            "UPDATE object_state SET path = '/plone/gone' "
+            "WHERE path = '/plone/wiped-doc'",
+            (),
+        )
+        pg_functional["pgTestDB"].connection.commit()
+
+        result = repair_incomplete_rows(portal["portal_catalog"], portal)
+        transaction.commit()
+
+        assert result.failed == ["/plone/gone"]
+        assert sorted(result.paths) == [
+            "/plone/beta-folder",
+            "/plone/beta-folder/beta-doc",
+        ]
+        assert _row_shape(pg_functional, "/plone/gone")[2] is False
+
+    def test_dry_run_writes_nothing(self, pg_functional):
+        from plone.pgcatalog.maintenance import repair_incomplete_rows
+
+        portal = self._content(pg_functional)
+
+        result = repair_incomplete_rows(portal["portal_catalog"], portal, dry_run=True)
+        transaction.commit()
+
+        assert sorted(result.paths) == [
+            "/plone/beta-folder",
+            "/plone/beta-folder/beta-doc",
+            "/plone/wiped-doc",
+        ]
+        assert _row_shape(pg_functional, "/plone/wiped-doc")[2] is False
+
+    def test_clean_site_is_left_alone(self, pg_functional, caplog):
+        from plone.pgcatalog.upgrades.profile_10 import repair_incomplete_catalog
+
+        portal = pg_functional["portal"]
+        with caplog.at_level("INFO"):
+            repair_incomplete_catalog(portal["portal_setup"])
+        transaction.commit()
+        assert "0 candidates" in caplog.text
+
+    def test_profile_version_is_10(self):
+        from pathlib import Path
+
+        import plone.pgcatalog
+
+        metadata = (
+            Path(plone.pgcatalog.__file__).parent / "profiles/default/metadata.xml"
+        ).read_text()
+        assert "<version>10</version>" in metadata

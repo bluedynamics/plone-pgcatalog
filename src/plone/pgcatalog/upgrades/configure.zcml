@@ -7,4 +7,5 @@
   <include file="profile_7.zcml" />
   <include file="profile_8.zcml" />
   <include file="profile_9.zcml" />
+  <include file="profile_10.zcml" />
 </configure>

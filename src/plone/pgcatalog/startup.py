@@ -9,16 +9,20 @@ IDatabaseOpenedWithRoot subscriber that:
 6. Registers IPGIndexTranslator utilities for DateRangeInRangeIndex instances
 """
 
+from contextlib import nullcontext
 from plone.pgcatalog import undo
 from plone.pgcatalog.addons_compat.driri import DateRangeInRangeIndexTranslator
 from plone.pgcatalog.backends import detect_and_set_backend
 from plone.pgcatalog.columns import get_registry
+from plone.pgcatalog.columns import IndexRegistry
 from plone.pgcatalog.columns import IndexType
 from plone.pgcatalog.columns import validate_identifier
 from plone.pgcatalog.dri import DateRecurringIndexTranslator
 from plone.pgcatalog.interfaces import IPGIndexTranslator
 from plone.pgcatalog.processor import CatalogStateProcessor
 from zope.component import provideUtility
+from zope.component.hooks import site as site_context
+from zope.component.interfaces import ISite
 
 import hashlib
 import inspect
@@ -656,116 +660,110 @@ def _ensure_field_indexes(storage):  # pragma: no cover
 _BACKFILL_BATCH = 5000
 
 
-def _backfill_extra_idx_columns(storage):  # pragma: no cover
+def _array_from_idx(key):
+    """SQL for a TEXT[] from the JSON array under *key*; ``{}`` when empty.
+
+    ``array_agg()`` over no rows is NULL, and the batch loop would select
+    a row with an empty array again forever (#301).
+    """
+    return (
+        "COALESCE((SELECT array_agg(value) "
+        f"FROM jsonb_array_elements_text(idx->'{key}')), '{{}}')"
+    )
+
+
+# (column, idx key, JSON type the value must have, SQL for the value)
+_BACKFILLS = (
+    ("object_provides", "object_provides", "array", _array_from_idx("object_provides")),
+    (
+        "allowed_roles",
+        "allowedRolesAndUsers",
+        "array",
+        _array_from_idx("allowedRolesAndUsers"),
+    ),
+    ("meta", "@meta", "object", "idx->'@meta'"),
+)
+
+
+def _backfill_column(conn, col_name, idx_key, json_type, value_sql):
+    """Fill *col_name* from idx in batches.
+
+    Only rows whose value has the expected JSON type are selected.  Rows
+    from early betas carry ``object_provides: null``, which
+    ``jsonb_array_elements_text()`` rejects; they need a recatalog,
+    which upgrade step 10 does (#301).
+    """
+    # Check if column exists (may not if DDL hasn't run yet)
+    try:
+        conn.execute(f"SELECT 1 FROM object_state WHERE {col_name} IS NULL LIMIT 1")
+    except Exception:
+        return
+
+    where = (
+        "idx IS NOT NULL AND idx ? %(key)s "
+        "AND jsonb_typeof(idx->%(key)s) = %(type)s "
+        f"AND {col_name} IS NULL"
+    )
+    params = {"key": idx_key, "type": json_type, "batch": _BACKFILL_BATCH}
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT COUNT(*) AS cnt FROM object_state WHERE {where}", params)
+        total = cur.fetchone()[0]
+    if total == 0:
+        return
+
+    log.info(
+        "Backfilling %s for %d rows (batch size %d)",
+        col_name,
+        total,
+        _BACKFILL_BATCH,
+    )
+    done = 0
+    while True:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE object_state SET {col_name} = {value_sql} "
+                "WHERE zoid IN ("
+                f"  SELECT zoid FROM object_state WHERE {where} LIMIT %(batch)s"
+                ")",
+                params,
+            )
+            updated = cur.rowcount
+        if updated == 0:
+            break
+        done += updated
+        log.info("Backfill %s: %d / %d rows", col_name, done, total)
+    log.info("Backfill %s complete: %d rows", col_name, done)
+
+
+def _backfill_extra_idx_columns(storage):
     """Backfill dedicated columns from idx JSONB for extracted keys.
 
     Runs at startup after schema DDL.  Processes rows where the dedicated
     column is NULL but the key exists in idx JSONB.  Each batch is a small
     UPDATE with autocommit (short lock, no long transactions).
-    Safe to re-run (idempotent via IS NULL check).
+    Safe to re-run (idempotent via IS NULL check).  A failing column does
+    not stop the others.
     """
     dsn = getattr(storage, "_dsn", None)
     if not dsn:
         return
 
-    # Define backfill queries for each extracted column.
-    # Each tuple: (column_name, idx_key, SQL to extract value from idx)
-    backfills = [
-        (
-            "object_provides",
-            "object_provides",
-            "SELECT array_agg(value::text) "
-            "FROM jsonb_array_elements_text(idx->'object_provides')",
-        ),
-        (
-            "allowed_roles",
-            "allowedRolesAndUsers",
-            "SELECT array_agg(value::text) "
-            "FROM jsonb_array_elements_text(idx->'allowedRolesAndUsers')",
-        ),
-        (
-            "meta",
-            "@meta",
-            None,  # JSONB: direct assignment idx->'@meta'
-        ),
-    ]
-
     try:
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute("SET lock_timeout = '5s'")
-
-            for col_name, idx_key, extract_sql in backfills:
-                # Check if column exists (may not if DDL hasn't run yet)
+            for col_name, idx_key, json_type, value_sql in _BACKFILLS:
                 try:
-                    conn.execute(
-                        f"SELECT 1 FROM object_state WHERE {col_name} IS NULL LIMIT 1"
-                    )
+                    _backfill_column(conn, col_name, idx_key, json_type, value_sql)
                 except Exception:
-                    continue
-
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT COUNT(*) AS cnt FROM object_state "
-                        "WHERE idx IS NOT NULL "
-                        f"AND idx ? %s "
-                        f"AND {col_name} IS NULL",
-                        (idx_key,),
+                    log.warning(
+                        "Failed to backfill %s from idx (lock timeout or other "
+                        "error). Will retry on next startup.",
+                        col_name,
+                        exc_info=True,
                     )
-                    total = cur.fetchone()[0]
-
-                if total == 0:
-                    continue
-
-                log.info(
-                    "Backfilling %s for %d rows (batch size %d)",
-                    col_name,
-                    total,
-                    _BACKFILL_BATCH,
-                )
-
-                done = 0
-                while True:
-                    with conn.cursor() as cur:
-                        if extract_sql:
-                            # TEXT[] columns: use subquery extraction
-                            cur.execute(
-                                f"UPDATE object_state SET {col_name} = ("
-                                f"  {extract_sql}"
-                                ") WHERE zoid IN ("
-                                "  SELECT zoid FROM object_state"
-                                "  WHERE idx IS NOT NULL"
-                                f"  AND idx ? %s"
-                                f"  AND {col_name} IS NULL"
-                                "  LIMIT %s"
-                                ")",
-                                (idx_key, _BACKFILL_BATCH),
-                            )
-                        else:
-                            # JSONB columns: direct assignment
-                            cur.execute(
-                                f"UPDATE object_state SET {col_name} = "
-                                f"idx->%s "
-                                "WHERE zoid IN ("
-                                "  SELECT zoid FROM object_state"
-                                "  WHERE idx IS NOT NULL"
-                                f"  AND idx ? %s"
-                                f"  AND {col_name} IS NULL"
-                                "  LIMIT %s"
-                                ")",
-                                (idx_key, idx_key, _BACKFILL_BATCH),
-                            )
-                        updated = cur.rowcount
-
-                    if updated == 0:
-                        break
-                    done += updated
-                    log.info("Backfill %s: %d / %d rows", col_name, done, total)
-
-                log.info("Backfill %s complete: %d rows", col_name, done)
     except Exception:
         log.warning(
-            "Failed to backfill extra idx columns "
-            "(lock timeout or other error). "
+            "Failed to backfill extra idx columns (cannot connect). "
             "Will retry on next startup.",
             exc_info=True,
         )
@@ -848,6 +846,61 @@ def _child_id(obj):
         return "?"
 
 
+_registry_sync_lock = threading.Lock()
+
+
+def _sync_catalog(registry, catalog):
+    """Fill *registry* from *catalog* and register its index translators."""
+    registry.sync_from_catalog(catalog)
+    _register_dri_translators(catalog)
+    _register_driri_translators(catalog)
+
+
+def _site_hook(obj):
+    """Set *obj* as the site while its catalog is read, if it is one.
+
+    A ``_catalog`` without ``__parent__`` (a site whose 1 -> 2 upgrade step
+    ran on a ghost) finds its catalog only through ``getSite()`` (#301).
+    """
+    if ISite.providedBy(obj):
+        return site_context(obj)
+    return nullcontext()
+
+
+def ensure_registry(catalog):
+    """Sync an empty IndexRegistry from *catalog*; True if it has indexes.
+
+    The startup sync can fail.  An idx extracted from an empty registry
+    is ``{}``, which the processor stores as NULL: the write would remove
+    the object from the catalog (#301).  The registry is filled as a fresh
+    instance and swapped in, so a concurrent writer never extracts from a
+    half-filled one.
+    """
+    registry = get_registry()
+    if len(registry):
+        return True
+    with _registry_sync_lock:
+        if len(registry):
+            return True
+        fresh = IndexRegistry()
+        try:
+            _sync_catalog(fresh, catalog)
+        except Exception:
+            log.error("Cannot sync the empty IndexRegistry", exc_info=True)
+            return False
+        if not len(fresh):
+            return False
+        registry.replace_from(fresh)
+    log.warning(
+        "IndexRegistry was empty; synced it from portal_catalog on the first "
+        "catalog write (%d indexes, %d metadata).  The startup log tells why "
+        "the startup sync failed (#301).",
+        len(registry),
+        len(registry.metadata),
+    )
+    return True
+
+
 def _sync_registry_from_db(db):  # pragma: no cover
     """Populate the IndexRegistry from portal_catalog at startup.
 
@@ -867,9 +920,8 @@ def _sync_registry_from_db(db):  # pragma: no cover
             if catalog is not None and hasattr(catalog, "_catalog"):
                 synced += 1
                 try:
-                    registry.sync_from_catalog(catalog)
-                    _register_dri_translators(catalog)
-                    _register_driri_translators(catalog)
+                    with _site_hook(obj):
+                        _sync_catalog(registry, catalog)
                     log.info(
                         "IndexRegistry synced from %s/portal_catalog (%d indexes, %d metadata)",
                         getattr(obj, "getId", lambda: "?")(),

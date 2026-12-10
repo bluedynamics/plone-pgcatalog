@@ -272,3 +272,114 @@ class TestLcCtypeCheck:
         with caplog.at_level("WARNING", logger="plone.pgcatalog.startup"):
             assert check_lc_ctype("host=127.0.0.1 port=1 connect_timeout=1") is None
         assert "lc_ctype" in caplog.text
+
+
+def _backfill_rows(conn, rows):
+    """Insert cataloged rows with the given idx and empty extra columns."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO transaction_log (tid) VALUES (1) ON CONFLICT DO NOTHING"
+        )
+        for zoid, idx in rows.items():
+            cur.execute(
+                "INSERT INTO object_state "
+                "(zoid, tid, class_mod, class_name, state, state_size, path, idx) "
+                "VALUES (%s, 1, 'mod', 'cls', '{}'::jsonb, 0, %s, %s)",
+                (zoid, f"/plone/doc-{zoid}", Json(idx)),
+            )
+    conn.commit()
+
+
+def _extra_columns(conn, zoid):
+    row = conn.execute(
+        "SELECT object_provides, allowed_roles, meta FROM object_state WHERE zoid = %s",
+        (zoid,),
+    ).fetchone()
+    return (row["object_provides"], row["allowed_roles"], row["meta"])
+
+
+def _run_backfill(timeout=30):
+    """Run the backfill in a thread: before #301 it could loop forever."""
+    from plone.pgcatalog.startup import _backfill_extra_idx_columns
+    from types import SimpleNamespace
+
+    import threading
+
+    thread = threading.Thread(
+        target=_backfill_extra_idx_columns,
+        args=(SimpleNamespace(_dsn=DSN),),
+        daemon=True,
+    )
+    thread.start()
+    thread.join(timeout)
+    assert not thread.is_alive(), "backfill did not finish"
+
+
+class TestBackfillExtraIdxColumns:
+    """Early-beta rows must not block the startup backfill (#301)."""
+
+    def test_json_null_does_not_block_other_columns(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _backfill_rows(
+            conn,
+            {
+                200: {
+                    "object_provides": None,
+                    "allowedRolesAndUsers": ["Anonymous"],
+                    "@meta": {"Title": "Beta"},
+                },
+                201: {
+                    "object_provides": ["IDocument"],
+                    "allowedRolesAndUsers": ["Manager"],
+                    "@meta": {"Title": "Modern"},
+                },
+            },
+        )
+
+        _run_backfill()
+
+        assert _extra_columns(conn, 200) == (
+            None,
+            ["Anonymous"],
+            {"Title": "Beta"},
+        )
+        assert _extra_columns(conn, 201) == (
+            ["IDocument"],
+            ["Manager"],
+            {"Title": "Modern"},
+        )
+
+    def test_empty_array_terminates(self, pg_conn_with_catalog):
+        """array_agg() over [] is NULL: the batch picked the row forever."""
+        conn = pg_conn_with_catalog
+        _backfill_rows(conn, {202: {"allowedRolesAndUsers": []}})
+
+        _run_backfill()
+
+        assert _extra_columns(conn, 202) == (None, [], None)
+
+    def test_meta_that_is_no_object_is_skipped(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _backfill_rows(conn, {203: {"@meta": None, "allowedRolesAndUsers": ["A"]}})
+
+        _run_backfill()
+
+        assert _extra_columns(conn, 203) == (None, ["A"], None)
+
+
+@pytest.mark.parametrize("module", ["startup", "processor", "maintenance"])
+def test_module_imports_first(module):
+    """Each module imports in a fresh interpreter (#301).
+
+    ``startup`` imports ``undo``, which imports ``maintenance``.  An import
+    of ``startup`` from ``maintenance`` closed that cycle, and the suite
+    did not notice: it imports the modules in another order.
+    """
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", f"import plone.pgcatalog.{module}"],
+        check=True,
+        capture_output=True,
+    )

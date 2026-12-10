@@ -7,36 +7,16 @@ rows and an unfiltered ``@search`` failed on the missing ``portal_type``.
 This step uncatalogs these rows without a full rebuild.
 """
 
-from Acquisition import aq_base
 from Acquisition import aq_parent
 from plone.pgcatalog.indexing import uncatalog_object
 from plone.pgcatalog.interfaces import IPGCatalogTool
-from plone.pgcatalog.maintenance import _is_catalogable
+from plone.pgcatalog.maintenance import _content_at
 from plone.pgcatalog.maintenance import non_content_candidates
-from ZODB.utils import u64
 
 import logging
 
 
 log = logging.getLogger(__name__)
-
-
-def _is_content_row(site, catalog, zoid, path):
-    """True if *path* leads to the object of row *zoid*, and it is content.
-
-    A row whose path no longer resolves, or resolves to another object
-    (a replaced tool, or one found by acquisition), is stale.
-    """
-    try:
-        obj = site.unrestrictedTraverse(path, None)
-    except Exception:
-        return False
-    if obj is None:
-        return False
-    oid = getattr(aq_base(obj), "_p_oid", None)
-    if oid is None or u64(oid) != zoid:
-        return False
-    return _is_catalogable(obj, catalog)
 
 
 def uncatalog_non_content(context):
@@ -65,7 +45,7 @@ def uncatalog_non_content(context):
     removed = kept = 0
     with catalog._pg_connection() as conn:
         for zoid, path in non_content_candidates(conn):
-            if _is_content_row(site, catalog, zoid, path):
+            if _content_at(site, catalog, zoid, path) is not None:
                 kept += 1
                 continue
             uncatalog_object(conn, zoid)

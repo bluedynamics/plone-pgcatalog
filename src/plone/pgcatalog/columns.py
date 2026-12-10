@@ -213,6 +213,16 @@ class IndexRegistry:
         """Register a metadata-only column name."""
         self._metadata.add(name)
 
+    def replace_from(self, other):
+        """Take over the indexes and metadata of *other*.
+
+        Two attribute rebinds, metadata first: a thread that sees the new
+        indexes sees the new metadata too, and none iterates a mapping
+        while it is filled.
+        """
+        self._metadata = other._metadata
+        self._indexes = other._indexes
+
     @property
     def metadata(self):
         """Set of metadata column names."""
