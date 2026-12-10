@@ -152,6 +152,9 @@ development builds.
 - [ ] CI is green on `main`
 - [ ] README.md is up to date
 - [ ] `CHANGES.md` section for this version is dated, not `(unreleased)`
+- [ ] A new upgrade step, requirement or operator task has its row in
+      `docs/sources/how-to/upgrade.md`, with this version; the release notes
+      link to that guide instead of repeating the steps
 - [ ] `main` branch is clean (no uncommitted changes)
 - [ ] Tag follows PEP 440 (`v0.1.0`, not `0.1.0` or `release-0.1.0`)
 - [ ] Tag pushed

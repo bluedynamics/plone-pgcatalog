@@ -163,6 +163,6 @@ Private (Python-only): unrestrictedSearchResults, indexObject, unindexObject, re
 ## Documentation Sections
 
 - [Tutorials](tutorials/index.md): Step-by-step lessons (quickstart, migration, multilingual)
-- [How-To Guides](how-to/index.md): Task-focused solutions (install, deploy, BM25, rebuild, custom translators)
+- [How-To Guides](how-to/index.md): Task-focused solutions (install, deploy, upgrade, BM25, rebuild, custom translators)
 - [Reference](reference/index.md): API specs (query syntax, index types, ZCatalog compat, permissions, schema, configuration)
 - [Explanation](explanation/index.md): Architecture, addon integrations, design decisions, performance, security

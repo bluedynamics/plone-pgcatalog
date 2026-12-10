@@ -107,6 +107,16 @@
   database after an update, and notes that Chinese words are only found
   with the BM25 variant. #199
 
+### Documentation
+
+- New how-to "Upgrade plone.pgcatalog" for upgrades from any 1.0.0 beta or
+  release candidate: requirements, the order of Zope, Tika worker and
+  upgrade steps, a command line script for the steps, what happens at
+  startup, a table of all upgrade steps, the tasks by the version you come
+  from, and SQL checks for the result. It replaces the section of the
+  production how-to, which recommended `clearFindAndRebuild()` where the
+  upgrade steps repair without clearing the catalog. #263
+
 ## 1.0.0rc12 (2026-11-22)
 
 ### Fixed
