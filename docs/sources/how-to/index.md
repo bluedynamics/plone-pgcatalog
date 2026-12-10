@@ -14,6 +14,7 @@ titlesonly: true
 ---
 install
 deploy-production
+upgrade
 rebuild-catalog
 ```
 

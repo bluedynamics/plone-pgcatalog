@@ -177,13 +177,7 @@ SELECT COUNT(*) FROM object_state WHERE idx IS NOT NULL;
 - Standard PostgreSQL backup strategies (continuous archiving, `pg_basebackup`, `pgBackRest`) apply without modification.
 - After restoring from backup, no catalog rebuild is necessary. The catalog data is transactionally consistent with ZODB state.
 
-## Upgrading plone.pgcatalog
+## Upgrade plone.pgcatalog
 
-1.
-Install the new version of plone.pgcatalog.
-2.
-Restart Zope.
-Schema updates (new columns, functions, indexes) are applied automatically at startup by the `IDatabaseOpenedWithRoot` subscriber.
-3.
-If release notes mention schema changes that require reindexing: run `clearFindAndRebuild()` from the ZMI Advanced tab or via script.
-See {doc}`rebuild-catalog`.
+Some releases add upgrade steps or raise requirements, and some need tasks before or after the upgrade.
+{doc}`upgrade` lists them and gives the order of the work.
