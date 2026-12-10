@@ -4,9 +4,9 @@
 
 ## When to rebuild
 
-- **Fresh install on an existing ZODB**—plone.pgcatalog added to a site
-  that already has content (the ``object_state.path`` column is empty and
-  needs populating)
+- **Install on a site with more than 5000 objects to catalog.**
+  The install step catalogs smaller sites itself.
+  Larger sites need one rebuild after the install has been committed.
 - After enabling BM25 (new columns need populating)
 - After upgrading plone.pgcatalog (if release notes mention schema changes)
 - After manual database restoration
@@ -189,6 +189,35 @@ uncatalog_detached_rows(portal.portal_setup)
 `remove_detached_rows(conn)` in `plone.pgcatalog.maintenance` is the SQL-level function for callers that hold their own connection.
 It does not commit.
 It is a single SQL statement and runs in well under a second.
+
+(remove-non-content-rows)=
+
+## Remove tools from the catalog
+
+From 1.0.0b24 until [#279](https://github.com/bluedynamics/plone-pgcatalog/issues/279) was fixed, `clearFindAndRebuild()` cataloged every object below the site.
+That included tools such as `portal_actions` and `MailHost`, the plugins in `acl_users`, and the catalog with its lexicons.
+These rows have no metadata.
+On an affected site, folder contents of the site root shows an empty table.
+An unfiltered `@search` fails on the missing `portal_type`.
+
+The upgrade step to profile version 9 removes these rows once.
+It selects the cataloged rows without a `portal_type`.
+A candidate stays when its path leads to its own object and that object is content.
+Content rows therefore stay, even a content row that lost its `portal_type`.
+The step clears all other candidates in SQL.
+That includes rows of tools that were removed or replaced since the rebuild.
+The step writes no ZODB object and extracts no text again.
+
+To run it from a script:
+
+```python
+from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+uncatalog_non_content(portal.portal_setup)
+transaction.commit()
+```
+
+A full `clearFindAndRebuild()` removes these rows too.
 
 (undo-follow-up)=
 

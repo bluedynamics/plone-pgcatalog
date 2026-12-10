@@ -2423,6 +2423,239 @@ class TestManagerOnlyUpgradeStep(_PGLayerTest):
         assert img != {"Manager"}
 
 
+def _cataloged_paths(pg_functional):
+    rows = _query_pg(
+        pg_functional,
+        "SELECT path FROM object_state "
+        "WHERE path IS NOT NULL AND idx IS NOT NULL ORDER BY path",
+    )
+    return [row[0] for row in rows]
+
+
+class TestRebuildCatalogsContentOnly(_PGLayerTest):
+    """#279: clearFindAndRebuild() skips what Plone's rebuild skips (#20)."""
+
+    def _rebuild(self, pg_functional):
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory("Folder", "rb-folder", title="Folder")
+        portal["rb-folder"].invokeFactory("Document", "rb-doc", title="Doc")
+        transaction.commit()
+        portal["portal_catalog"].clearFindAndRebuild()
+        transaction.commit()
+        return portal
+
+    def test_rebuild_catalogs_no_tools(self, pg_functional):
+        self._rebuild(pg_functional)
+        assert _cataloged_paths(pg_functional) == [
+            "/plone",
+            "/plone/rb-folder",
+            "/plone/rb-folder/rb-doc",
+        ]
+
+    def test_depth_one_query_on_the_site_root_finds_content_only(self, pg_functional):
+        portal = self._rebuild(pg_functional)
+        brains = portal["portal_catalog"].unrestrictedSearchResults(
+            path={"query": "/plone", "depth": 1}
+        )
+        assert [brain.getPath() for brain in brains] == ["/plone/rb-folder"]
+
+
+class TestNonContentUpgradeStep(_PGLayerTest):
+    """#279: the 8 -> 9 step removes what earlier rebuilds cataloged."""
+
+    def _damage(self, pg_functional):
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory("Document", "nc-doc", title="Doc")
+        transaction.commit()
+        # simulate the #279 damage, as the unfiltered rebuild wrote it
+        catalog = portal["portal_catalog"]
+        for tool_id in ("acl_users", "portal_actions", "MailHost"):
+            catalog.catalog_object(portal[tool_id], f"/plone/{tool_id}")
+        catalog.catalog_object(
+            portal["portal_actions"]["user"], "/plone/portal_actions/user"
+        )
+        catalog.catalog_object(catalog, "/plone/portal_catalog")
+        transaction.commit()
+        assert "/plone/acl_users" in _cataloged_paths(pg_functional)
+        return portal
+
+    def test_upgrade_step_uncatalogs_non_content_rows(self, pg_functional):
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+        portal = self._damage(pg_functional)
+        uncatalog_non_content(portal["portal_setup"])
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
+
+    def test_upgrade_step_writes_no_zodb_object(self, pg_functional):
+        """Rows are cleared in SQL: objects whose class is gone cannot be saved."""
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+        portal = self._damage(pg_functional)
+        uncatalog_non_content(portal["portal_setup"])
+        assert portal._p_jar._registered_objects == []
+        transaction.abort()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
+
+    def test_stale_rows_are_uncataloged(self, pg_functional):
+        """A row whose path is gone, or leads to another object, goes too."""
+        from Acquisition import aq_base
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+        from ZODB.utils import u64
+
+        portal = self._damage(pg_functional)
+        # a removed tool, and a tool row whose path now leads to content
+        _execute_pg(
+            pg_functional,
+            "UPDATE object_state SET path = '/plone/gone-tool' "
+            "WHERE path = '/plone/MailHost'",
+            (),
+        )
+        _execute_pg(
+            pg_functional,
+            "UPDATE object_state SET path = '/plone/nc-doc' "
+            "WHERE path = '/plone/acl_users'",
+            (),
+        )
+        pg_functional["pgTestDB"].connection.commit()
+        uncatalog_non_content(portal["portal_setup"])
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
+        doc_zoid = _query_pg(
+            pg_functional,
+            "SELECT zoid FROM object_state WHERE path = '/plone/nc-doc'",
+        )
+        assert [row[0] for row in doc_zoid] == [u64(aq_base(portal["nc-doc"])._p_oid)]
+
+    def test_content_row_without_portal_type_is_kept(self, pg_functional):
+        """A candidate that is content stays: the SQL filter only preselects."""
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+        portal = self._damage(pg_functional)
+        _execute_pg(
+            pg_functional,
+            "UPDATE object_state SET idx = idx - 'portal_type' "
+            "WHERE path = '/plone/nc-doc'",
+            (),
+        )
+        pg_functional["pgTestDB"].connection.commit()
+        uncatalog_non_content(portal["portal_setup"])
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/nc-doc"]
+
+    def test_clean_site_is_left_alone(self, pg_functional, caplog):
+        from plone.pgcatalog.upgrades.profile_9 import uncatalog_non_content
+
+        portal = pg_functional["portal"]
+        before = _cataloged_paths(pg_functional)
+        with caplog.at_level("INFO"):
+            uncatalog_non_content(portal["portal_setup"])
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == before
+        assert "0 uncataloged" in caplog.text
+
+
+class _ImportContext:
+    """The two methods of a GenericSetup import context install() uses."""
+
+    def __init__(self, site):
+        self._site = site
+
+    def readDataFile(self, name):
+        return "sentinel"
+
+    def getSite(self):
+        return self._site
+
+
+class TestInstallCatalogsExistingContent(_PGLayerTest):
+    """#277: installing on a site with content catalogs that content."""
+
+    _CONTENT = ("/plone", "/plone/in-folder", "/plone/in-folder/in-doc")
+
+    def _site_on_zcatalog(self, pg_functional):
+        """A site with content that is cataloged in a stock ZCatalog only."""
+        from Acquisition import aq_base
+        from plone.pgcatalog.maintenance import clear_catalog_data
+        from Products.CMFCore.interfaces import ICatalogTool
+        from Products.CMFPlone.CatalogTool import CatalogTool
+        from zope.component import getSiteManager
+
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        portal.invokeFactory("Folder", "in-folder", title="Folder")
+        portal["in-folder"].invokeFactory("Document", "in-doc", title="Doc")
+        transaction.commit()
+        portal._delObject("portal_catalog")
+        portal._setObject("portal_catalog", CatalogTool())
+        stock = portal["portal_catalog"]
+        # as GenericSetup's componentregistry step registers tools
+        getSiteManager(portal).registerUtility(aq_base(stock), ICatalogTool)
+        for path in self._CONTENT:
+            stock.catalog_object(portal.unrestrictedTraverse(path), path)
+        transaction.commit()
+        # what PostgreSQL looks like before pgcatalog was ever installed
+        conn = pg_functional["pgTestDB"].connection
+        clear_catalog_data(conn)
+        conn.commit()
+        assert len(stock) == 3
+        assert _cataloged_paths(pg_functional) == []
+        return portal
+
+    def test_install_catalogs_existing_content(self, pg_functional):
+        from plone.pgcatalog.setuphandlers import install
+
+        portal = self._site_on_zcatalog(pg_functional)
+        install(_ImportContext(portal))
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == list(self._CONTENT)
+
+    def test_install_commits_nothing(self, pg_functional):
+        """Install and catalog data stay one transaction."""
+        from Acquisition import aq_base
+        from plone.pgcatalog.setuphandlers import install
+        from Products.CMFPlone.CatalogTool import CatalogTool
+
+        portal = self._site_on_zcatalog(pg_functional)
+        install(_ImportContext(portal))
+        transaction.abort()
+        assert _cataloged_paths(pg_functional) == []
+        assert type(aq_base(portal["portal_catalog"])) is CatalogTool
+
+    def test_large_catalog_is_left_to_an_explicit_rebuild(
+        self, pg_functional, monkeypatch, caplog
+    ):
+        from plone.pgcatalog import setuphandlers
+
+        portal = self._site_on_zcatalog(pg_functional)
+        monkeypatch.setattr(setuphandlers, "_INSTALL_REBUILD_LIMIT", 2)
+        with caplog.at_level("INFO"):
+            setuphandlers.install(_ImportContext(portal))
+        transaction.commit()
+        # the site root is reindexed by the events of the catalog swap
+        assert _cataloged_paths(pg_functional) == ["/plone"]
+        assert "held 3 objects" in caplog.text
+        assert "clearFindAndRebuild()" in caplog.text
+        assert "Rebuilt catalog" not in caplog.text
+
+    def test_walk_stops_at_the_limit_when_the_size_is_unknown(
+        self, pg_functional, monkeypatch, caplog
+    ):
+        from plone.pgcatalog import setuphandlers
+
+        portal = self._site_on_zcatalog(pg_functional)
+        monkeypatch.setattr(setuphandlers, "_catalog_size", lambda catalog: None)
+        monkeypatch.setattr(setuphandlers, "_INSTALL_REBUILD_LIMIT", 2)
+        with caplog.at_level("INFO"):
+            setuphandlers.install(_ImportContext(portal))
+        transaction.commit()
+        assert _cataloged_paths(pg_functional) == ["/plone", "/plone/in-folder"]
+        assert "stopped after cataloging 2 objects" in caplog.text
+        assert "Rebuilt catalog" not in caplog.text
+
+
 class TestRepairUpgradeStep(_PGLayerTest):
     def test_upgrade_step_repairs(self, pg_functional):
         from plone.pgcatalog.upgrades.profile_4 import repair_uncataloged_content
@@ -2467,7 +2700,7 @@ class TestRepairUpgradeStep(_PGLayerTest):
         )
         profile_4.repair_uncataloged_content(portal["portal_setup"])
 
-    def test_profile_version_is_8(self):
+    def test_profile_version_is_9(self):
         from pathlib import Path
 
         import plone.pgcatalog
@@ -2475,7 +2708,7 @@ class TestRepairUpgradeStep(_PGLayerTest):
         metadata = (
             Path(plone.pgcatalog.__file__).parent / "profiles/default/metadata.xml"
         ).read_text()
-        assert "<version>8</version>" in metadata
+        assert "<version>9</version>" in metadata
 
 
 class TestPendingBrainSecurity(_PGLayerTest):

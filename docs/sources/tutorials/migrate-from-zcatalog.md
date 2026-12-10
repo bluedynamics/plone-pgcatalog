@@ -109,8 +109,9 @@ The GenericSetup profile performs these changes:
    full-text search is handled by PostgreSQL tsvector
 5. **Applies DDL schema** -- creates the necessary columns, GIN indexes, and
    PostgreSQL functions on the `object_state` table
-6. **Rebuilds the catalog** -- runs `clearFindAndRebuild()` to traverse the
-   site and index all existing content into PostgreSQL
+6. **Catalogs the existing content** -- traverses the site and indexes all
+   existing content into PostgreSQL, in the same transaction as the install.
+   Sites with more than 5000 objects to catalog rebuild in Step 4 instead.
 
 :::{tip}
 The old ZCatalog's BTree data (the actual indexed values) becomes unreferenced
@@ -120,10 +121,16 @@ Run a ZODB pack after migration to reclaim the space.
 
 ## Step 4: verify the rebuild
 
-The install step automatically runs `clearFindAndRebuild()`, so all existing
-content should already be indexed in PostgreSQL.
-If the automatic rebuild
-failed (check the Zope log for warnings), you can run it manually.
+The install step catalogs up to 5000 existing objects.
+The Zope log then shows `Rebuilt catalog: cataloged N existing objects`.
+
+A larger site needs one explicit rebuild after the install.
+The install runs in one transaction.
+Cataloging a large site in it would hold every object in memory.
+The Zope log shows a warning instead.
+Run the rebuild with the following script.
+It commits every 500 objects.
+Run the same script when the log shows that cataloging the existing content failed.
 
 Create a file called `rebuild.py`:
 
@@ -255,10 +262,11 @@ that have no PostgreSQL equivalent.
 See {doc}`../reference/zcatalog-compat`
 for blocked methods and their replacements.
 
-### Object count is zero after migration
+### Existing content is missing after migration
 
-The install step runs `clearFindAndRebuild()` automatically, but if that
-failed (check the Zope log), run it manually as described in Step 4 above.
+The install step leaves the rebuild to you when the site has more than 5000 objects to catalog.
+From 1.0.0b24 to 1.0.0rc12, the install step cataloged no existing content at all.
+In both cases, run the rebuild script from Step 4.
 
 ### Addon indexes are missing
 

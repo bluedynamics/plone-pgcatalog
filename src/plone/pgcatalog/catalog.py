@@ -44,6 +44,7 @@ from plone.pgcatalog.interfaces import IPGCatalogTool
 from plone.pgcatalog.interfaces import IPGIndexTranslator
 from plone.pgcatalog.maintenance import _CatalogCompat
 from plone.pgcatalog.maintenance import _commit_and_minimize
+from plone.pgcatalog.maintenance import _is_catalogable
 from plone.pgcatalog.maintenance import _make_unsupported
 from plone.pgcatalog.maintenance import _REBUILD_BATCH
 from plone.pgcatalog.maintenance import _traverse
@@ -1107,7 +1108,10 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         """Clear all catalog data and rebuild by traversing the Plone site.
 
         Traverses the ISiteRoot breadth-first, re-indexing every content
-        object (including discussion items).  This is the authoritative
+        object (including discussion items).  Like Plone's rebuild, it
+        walks into every object but catalogs only CMF-catalog-aware ones,
+        never the catalog itself: no tools, no PAS plugins, no actions
+        (#20, #279).  This is the authoritative
         "rebuild from scratch" operation: it works regardless of whether
         ``object_state.path`` is populated, so fresh installs on existing
         ZODB databases also index correctly (#112).
@@ -1128,6 +1132,14 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         """
         jar = self._p_jar
         if jar is None:
+            # Added in the current transaction: the batch commits below
+            # would commit that transaction halfway, and the pool is found
+            # through the jar (#277).
+            log.warning(
+                "clearFindAndRebuild: the catalog is not stored in the ZODB "
+                "yet, nothing rebuilt; commit the transaction that added it, "
+                "then run clearFindAndRebuild() again"
+            )
             return
 
         site = self._find_site_root()
@@ -1142,7 +1154,7 @@ class PlonePGCatalogTool(UniqueObject, Folder):
             clear_catalog_data(conn)
 
         count = 0
-        for obj, path in self._walk_site_paths(site):
+        for obj, path in self._walk_site_content(site):
             self.catalog_object(obj, path)
             count += 1
             if count % _REBUILD_BATCH == 0:
@@ -1156,6 +1168,17 @@ class PlonePGCatalogTool(UniqueObject, Folder):
             analyze_object_state(conn)
 
     # -- Traversal helpers for clearFindAndRebuild --------------------------
+
+    def _walk_site_content(self, site):
+        """Yield ``(obj, path)`` for every object Plone's rebuild catalogs.
+
+        That is every object below *site* that passes ``_is_catalogable``,
+        the site root and discussion items included.  The install step
+        uses it too (#277).
+        """
+        for obj, path in self._walk_site_paths(site):
+            if _is_catalogable(obj, self):
+                yield obj, path
 
     def _find_site_root(self):
         """Walk the acquisition chain up to the Plone ISiteRoot.

@@ -4,6 +4,29 @@
 
 ### Fixed
 
+- `clearFindAndRebuild()` cataloged every object below the site again,
+  since the memory-flat rebuild of 1.0.0b24: tools, PAS plugins, actions,
+  the catalog itself and its lexicons. Their rows have no metadata. Folder
+  contents of the site root rendered an empty table, and an unfiltered
+  `@search` failed on the missing `portal_type`. The rebuild now catalogs
+  what Plone's rebuild catalogs: objects with a `reindexObject` method,
+  never the catalog. The upgrade step to profile version 9 uncatalogs the
+  rows that earlier rebuilds left behind, without a full rebuild. That
+  includes rows of tools removed or replaced since. It clears them in SQL
+  and writes no ZODB object. #279
+
+- Installing the profile on a site with content left that content out of
+  the catalog, since 1.0.0b24: search and navigation found nothing. The
+  install step called `clearFindAndRebuild()`, which returned silently
+  because the freshly added catalog has no `_p_jar` yet. The install step
+  now catalogs the existing content itself, inside the install
+  transaction and without intermediate commits, so a failing later step
+  cannot leave a half-installed site behind. The step catalogs at most
+  5000 objects. On a larger site it logs a warning and leaves the rebuild
+  to one `clearFindAndRebuild()` after the install.
+  `clearFindAndRebuild()` on a catalog without `_p_jar` now logs a
+  warning instead of returning silently. #277
+
 - Multi-word searches through Plone's search page, Collections and
   `@querystring-search` found nothing on sites whose language is not
   English. Plone's `munge_search_term()` joins the terms with the

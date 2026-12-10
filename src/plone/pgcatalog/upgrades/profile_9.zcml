@@ -1,0 +1,19 @@
+<configure
+    xmlns="http://namespaces.zope.org/zope"
+    xmlns:gs="http://namespaces.zope.org/genericsetup"
+    i18n_domain="plone.pgcatalog"
+    >
+
+  <gs:upgradeStep
+      profile="plone.pgcatalog:default"
+      source="8"
+      destination="9"
+      title="Uncatalog tools, PAS plugins and actions"
+      description="clearFindAndRebuild() cataloged every object below the
+                   site, not only content.  Uncatalog the rows of objects
+                   that Plone's rebuild skips, without a full rebuild.
+                   See #279."
+      handler=".profile_9.uncatalog_non_content"
+      />
+
+</configure>
