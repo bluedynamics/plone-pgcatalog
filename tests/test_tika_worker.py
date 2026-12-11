@@ -841,3 +841,26 @@ class TestRequeuedWhileProcessing:
 
         with patch.object(worker, "_extract", side_effect=connection_dies):
             assert worker._process_one() is True
+
+
+class TestNulInExtractedText:
+    """Tika text with NUL characters is merged without them (#278)."""
+
+    def test_nul_is_removed_before_the_merge(self, worker_db):
+        zoid = 950
+        _insert_object_with_blob(worker_db, zoid=zoid)
+        _enqueue_job(worker_db, zoid=zoid)
+        worker = TikaWorker(dsn=DSN, tika_url="http://tika:9998")
+
+        with patch.object(worker, "_extract", return_value="pdf\x00 words\x00"):
+            assert worker._process_one() is True
+
+        status = _get_queue_status(worker_db, zoid)
+        assert (status["status"], status["error"]) == ("done", None)
+        row = worker_db.execute(
+            "SELECT searchable_text::text AS t FROM object_state WHERE zoid = %s",
+            (zoid,),
+        ).fetchone()
+        worker_db.commit()
+        assert "pdf" in row["t"]
+        assert "word" in row["t"]

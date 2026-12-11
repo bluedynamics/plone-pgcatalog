@@ -27,6 +27,7 @@ from plone.pgcatalog.schema import RRULE_FUNCTIONS
 from plone.pgcatalog.schema import SLOW_QUERY_TABLE
 from plone.pgcatalog.schema import TEXT_EXTRACTION_QUEUE
 from plone.pgcatalog.schema import UNDO_QUEUE
+from plone.pgcatalog.utils import strip_nul
 from psycopg.types.json import Json
 from zodb_pgjsonb import ExtraColumn
 
@@ -219,6 +220,10 @@ class CatalogStateProcessor:
             result.update(get_backend().uncatalog_extra())
             return result
 
+        # PostgreSQL text and jsonb values cannot hold NUL (#305).  Every
+        # column below is computed from ``pending``, BM25 text included.
+        pending = strip_nul(pending)
+
         # Accumulate Tika extraction candidates.
         # MIME type comes from the idx JSONB (mime_type catalog index),
         # which is reliably extracted by the IndexRegistry (#90).
@@ -277,7 +282,9 @@ class CatalogStateProcessor:
         """
         partial = pop_all_partial_pending()
         if partial:
-            for zoid, idx_updates in partial.items():
+            for zoid, raw_updates in partial.items():
+                # PostgreSQL text and jsonb values cannot hold NUL (#305).
+                idx_updates = strip_nul(raw_updates)
                 meta_set, meta_params = _partial_meta_update(idx_updates)
                 # Extract extra idx columns before merging into idx JSONB
                 extra = extract_extra_idx_columns(idx_updates)

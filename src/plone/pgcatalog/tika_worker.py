@@ -455,11 +455,16 @@ class TikaWorker:
 
         Does not commit: the caller commits together with the job's
         ``done`` status, or rolls both back.
+
+        PostgreSQL text values cannot hold NUL, which some PDFs yield
+        (#278).  The catalog stores every value without it (#305).  This
+        module imports no Zope or Plone code, so it does not use
+        ``plone.pgcatalog.utils.strip_nul`` for the one string.
         """
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT pgcatalog_merge_extracted_text(%(zoid)s, %(text)s)",
-                {"zoid": zoid, "text": extracted_text},
+                {"zoid": zoid, "text": extracted_text.replace("\x00", "")},
             )
 
     def shutdown(self):
