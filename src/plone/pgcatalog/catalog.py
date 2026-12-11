@@ -31,6 +31,7 @@ from plone.pgcatalog import undo
 from plone.pgcatalog.backends import BM25Backend
 from plone.pgcatalog.backends import get_backend
 from plone.pgcatalog.brain import CatalogSearchResults
+from plone.pgcatalog.brain import PGCatalogBrain
 from plone.pgcatalog.columns import DERIVED_INDEX_KEYS
 from plone.pgcatalog.columns import get_registry
 from plone.pgcatalog.extraction import extract_from_translators
@@ -64,9 +65,9 @@ from plone.pgcatalog.pool import get_storage_connection
 from plone.pgcatalog.processor import ANNOTATION_KEY
 from plone.pgcatalog.query import _MAX_PATHS
 from plone.pgcatalog.query import apply_security_filters
+from plone.pgcatalog.search import _build_results
 from plone.pgcatalog.search import _PendingBrain
 from plone.pgcatalog.search import _run_search
-from plone.pgcatalog.search import iter_all_brains
 from plone.pgcatalog.startup import ensure_registry
 from Products.CMFCore.indexing import filterTemporaryItems
 from Products.CMFCore.permissions import AccessInactivePortalContent
@@ -86,6 +87,9 @@ import warnings
 
 
 log = logging.getLogger(__name__)
+
+# getAllBrains() reads the committed rows in batches of this size (#276).
+_ALL_BRAINS_BATCH = 1000
 
 # class_mod prefixes that are never content objects — safe to skip during
 # catalog rebuild.  These cover ~96% of rows in a typical Plone database.
@@ -907,16 +911,44 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         # ZCatalog.getAllBrains() (#276).  No docstring on purpose: like
         # ZCatalog's method, it must not be published over the web.
         #
-        # The pending store is copied at the first step.  A commit during
-        # the iteration empties it, and the processor pops keys from each
-        # ``idx`` it writes, so the copy holds its own ``idx`` dicts.
+        # Catalog data of this transaction reaches PostgreSQL only at
+        # commit.  A copy of the pending store, taken at the first step,
+        # stands in for it: a zoid with an entry is skipped among the
+        # committed rows, an uncatalog sentinel drops the object, and a
+        # catalog entry is yielded last, with its current path.  The copy
+        # holds its own ``idx`` dicts: a commit during the iteration
+        # empties the store, and the processor pops keys from each ``idx``.
         pending = {
             zoid: None
             if data is None
-            else {"path": data.get("path"), "idx": dict(data.get("idx") or {})}
+            else (data.get("path"), dict(data.get("idx") or {}))
             for zoid, data in _get_pending().items()
         }
-        yield from iter_all_brains(self, self._get_pg_read_connection, pending)
+        # Committed rows by keyset, ``zoid, path`` only: ``idx`` and
+        # ``meta`` load per block when a caller reads metadata.  The
+        # connection is fetched per batch because the caller may commit
+        # between two batches, as plone.exportimport does.
+        last = -1
+        while True:
+            conn = self._get_pg_read_connection()
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT zoid, path FROM object_state"
+                    " WHERE idx IS NOT NULL AND zoid > %(last)s"
+                    " ORDER BY zoid LIMIT %(limit)s",
+                    {"last": last, "limit": _ALL_BRAINS_BATCH},
+                    prepare=True,
+                )
+                rows = cur.fetchall()
+            if not rows:
+                break
+            last = rows[-1]["zoid"]
+            rows = [row for row in rows if row["zoid"] not in pending]
+            yield from _build_results(rows, len(rows), self, conn)
+        for zoid, entry in pending.items():
+            if entry is not None and entry[0]:
+                path, idx = entry
+                yield PGCatalogBrain({"zoid": zoid, "path": path, "idx": idx})
 
     def _unrestrictedSearchResults(self, REQUEST=None, **kw):
         """Like unrestrictedSearchResults, without processQueue().

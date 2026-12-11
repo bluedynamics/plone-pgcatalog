@@ -4233,7 +4233,7 @@ class TestGetAllBrains(_PGLayerTest):
 
     def test_yields_every_cataloged_object_once(self, pg_functional, monkeypatch):
         portal = self._docs(pg_functional, "all-a", "all-b", "all-c")
-        monkeypatch.setattr("plone.pgcatalog.search._ALL_BRAINS_BATCH", 2)
+        monkeypatch.setattr("plone.pgcatalog.catalog._ALL_BRAINS_BATCH", 2)
 
         paths = [b.getPath() for b in portal.portal_catalog.getAllBrains()]
 
@@ -4295,7 +4295,7 @@ class TestGetAllBrains(_PGLayerTest):
 
         portal = self._docs(pg_functional, "imp-1", "imp-2")
         self._docs(pg_functional, "imp-3", "imp-4", "imp-5", commit=False)
-        monkeypatch.setattr("plone.pgcatalog.search._ALL_BRAINS_BATCH", 2)
+        monkeypatch.setattr("plone.pgcatalog.catalog._ALL_BRAINS_BATCH", 2)
 
         processQueue()
         visited = []

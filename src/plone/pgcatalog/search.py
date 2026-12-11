@@ -124,50 +124,6 @@ def _build_results(rows, actual_count, catalog, lazy_conn):
     return results
 
 
-# getAllBrains() reads the committed rows in batches of this size (#276).
-_ALL_BRAINS_BATCH = 1000
-
-
-def iter_all_brains(catalog, get_conn, pending):
-    """Yield a brain for every cataloged object, without security filtering.
-
-    Backs ``getAllBrains()`` (#276).  Committed rows come first, in zoid
-    order and in batches of ``_ALL_BRAINS_BATCH``.  Each batch selects
-    ``zoid, path`` only: ``idx`` and ``meta`` load per block when a caller
-    reads metadata.  ``get_conn`` is called for every batch, because the
-    caller may commit between two batches, as plone.exportimport does.
-    Keyset pagination stays correct across such a commit.
-
-    *pending* maps zoid to the pending catalog data of the current
-    transaction, which reaches PostgreSQL only at commit.  A zoid with an
-    entry is skipped among the committed rows.  An uncatalog sentinel
-    (``None``) drops the object.  A catalog entry is yielded after the
-    committed rows, with its current path, so every object comes once.
-    """
-    last = -1
-    while True:
-        conn = get_conn()
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT zoid, path FROM object_state"
-                " WHERE idx IS NOT NULL AND zoid > %(last)s"
-                " ORDER BY zoid LIMIT %(limit)s",
-                {"last": last, "limit": _ALL_BRAINS_BATCH},
-                prepare=True,
-            )
-            rows = cur.fetchall()
-        if not rows:
-            break
-        last = rows[-1]["zoid"]
-        rows = [row for row in rows if row["zoid"] not in pending]
-        yield from _build_results(rows, len(rows), catalog, conn)
-    for zoid, data in pending.items():
-        if data is not None and data.get("path"):
-            yield PGCatalogBrain(
-                {"zoid": zoid, "path": data["path"], "idx": data.get("idx")}
-            )
-
-
 def _strip_query_control_keys(query, catalog):
     """Drop query keys that aren't catalog indexes (ZCatalog-compat, #168).
 
