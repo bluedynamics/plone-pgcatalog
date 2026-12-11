@@ -418,7 +418,6 @@ class TestBlockedMethods:
     @pytest.mark.parametrize(
         "method_name",
         [
-            "getAllBrains",
             "searchAll",
             "getobject",
             "getMetadataForUID",

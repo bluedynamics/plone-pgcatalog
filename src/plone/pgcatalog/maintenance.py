@@ -1083,7 +1083,6 @@ class _CatalogCompat(Implicit, Persistent):
 # ---------------------------------------------------------------------------
 
 _UNSUPPORTED = {
-    "getAllBrains": "Use searchResults() or direct PG queries",
     "searchAll": "Use searchResults() or direct PG queries",
     "getobject": "Use brain.getObject() instead",
     "getMetadataForUID": "Metadata is in idx JSONB — use searchResults",

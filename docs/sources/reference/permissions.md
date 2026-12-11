@@ -25,7 +25,7 @@ Default roles: **Anonymous**, **Manager**
 | `uniqueValuesFor(name)` | Unique values for an index |
 | `search(*args, **kw)` | Deprecated proxy |
 | `all_meta_types()` | Available index types |
-| `getAllBrains()` | Blocked (NotImplementedError) |
+| `getAllBrains()` | Every cataloged object, without security filters, as ZCatalog |
 | `searchAll()` | Blocked (NotImplementedError) |
 | `getobject()` | Blocked (NotImplementedError) |
 | `getMetadataForUID()` | Blocked (NotImplementedError) |

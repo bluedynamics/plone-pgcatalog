@@ -17,6 +17,14 @@
   characters. Their content stayed unsearchable. The worker now removes
   NUL before it merges the text. #278
 
+- `getAllBrains()` raised `NotImplementedError`. plone.exportimport calls
+  it in the last step of every import, so an import into a pgcatalog
+  site failed at its end. This includes the content of a
+  `plone.distribution`. It now yields a brain for every cataloged
+  object, without security filters, as ZCatalog does. It reads the
+  committed rows in batches and includes the objects cataloged in the
+  current transaction. The caller may commit while it iterates. #276
+
 - Sites upgraded from profile version 1 (early 1.0.0 betas) stayed
   broken after the upgrade: empty folder contents and navigation, no
   results for anonymous users, and an error in the log at every start.

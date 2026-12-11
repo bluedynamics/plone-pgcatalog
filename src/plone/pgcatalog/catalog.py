@@ -31,6 +31,7 @@ from plone.pgcatalog import undo
 from plone.pgcatalog.backends import BM25Backend
 from plone.pgcatalog.backends import get_backend
 from plone.pgcatalog.brain import CatalogSearchResults
+from plone.pgcatalog.brain import PGCatalogBrain
 from plone.pgcatalog.columns import DERIVED_INDEX_KEYS
 from plone.pgcatalog.columns import get_registry
 from plone.pgcatalog.extraction import extract_from_translators
@@ -64,6 +65,7 @@ from plone.pgcatalog.pool import get_storage_connection
 from plone.pgcatalog.processor import ANNOTATION_KEY
 from plone.pgcatalog.query import _MAX_PATHS
 from plone.pgcatalog.query import apply_security_filters
+from plone.pgcatalog.search import _build_results
 from plone.pgcatalog.search import _PendingBrain
 from plone.pgcatalog.search import _run_search
 from plone.pgcatalog.startup import ensure_registry
@@ -85,6 +87,9 @@ import warnings
 
 
 log = logging.getLogger(__name__)
+
+# getAllBrains() reads the committed rows in batches of this size (#276).
+_ALL_BRAINS_BATCH = 1000
 
 # class_mod prefixes that are never content objects — safe to skip during
 # catalog rebuild.  These cover ~96% of rows in a typical Plone database.
@@ -140,7 +145,6 @@ class PlonePGCatalogTool(UniqueObject, Folder):
     # Methods MUST be defined in the class body (not via post-hoc setattr)
     # because ObjectManager.__class_init__ calls InitializeClass at class
     # creation time, before module-level code after the class block runs.
-    getAllBrains = _make_unsupported("getAllBrains", _UNSUPPORTED["getAllBrains"])
     security.declareProtected(search_zcatalog, "getAllBrains")
     searchAll = _make_unsupported("searchAll", _UNSUPPORTED["searchAll"])
     security.declareProtected(search_zcatalog, "searchAll")
@@ -901,6 +905,50 @@ class PlonePGCatalogTool(UniqueObject, Folder):
                 results = CatalogSearchResults(all_brains)
 
         return results
+
+    def getAllBrains(self):
+        # Every cataloged object, without security filtering, as in
+        # ZCatalog.getAllBrains() (#276).  No docstring on purpose: like
+        # ZCatalog's method, it must not be published over the web.
+        #
+        # Catalog data of this transaction reaches PostgreSQL only at
+        # commit.  A copy of the pending store, taken at the first step,
+        # stands in for it: a zoid with an entry is skipped among the
+        # committed rows, an uncatalog sentinel drops the object, and a
+        # catalog entry is yielded last, with its current path.  The copy
+        # holds its own ``idx`` dicts: a commit during the iteration
+        # empties the store, and the processor pops keys from each ``idx``.
+        pending = {
+            zoid: None
+            if data is None
+            else (data.get("path"), dict(data.get("idx") or {}))
+            for zoid, data in _get_pending().items()
+        }
+        # Committed rows by keyset, ``zoid, path`` only: ``idx`` and
+        # ``meta`` load per block when a caller reads metadata.  The
+        # connection is fetched per batch because the caller may commit
+        # between two batches, as plone.exportimport does.
+        last = -1
+        while True:
+            conn = self._get_pg_read_connection()
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT zoid, path FROM object_state"
+                    " WHERE idx IS NOT NULL AND zoid > %(last)s"
+                    " ORDER BY zoid LIMIT %(limit)s",
+                    {"last": last, "limit": _ALL_BRAINS_BATCH},
+                    prepare=True,
+                )
+                rows = cur.fetchall()
+            if not rows:
+                break
+            last = rows[-1]["zoid"]
+            rows = [row for row in rows if row["zoid"] not in pending]
+            yield from _build_results(rows, len(rows), self, conn)
+        for zoid, entry in pending.items():
+            if entry is not None and entry[0]:
+                path, idx = entry
+                yield PGCatalogBrain({"zoid": zoid, "path": path, "idx": idx})
 
     def _unrestrictedSearchResults(self, REQUEST=None, **kw):
         """Like unrestrictedSearchResults, without processQueue().

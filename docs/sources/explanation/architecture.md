@@ -172,7 +172,7 @@ corrupt rollback state.
 
 When an object is deleted, `uncatalog_object()` registers a `None` sentinel in the
 pending store.
-The state processor sees this sentinel and NULLs all catalog columns
+The state processor sees this sentinel and sets all catalog columns to NULL
 (path, idx, searchable_text, and any backend-specific columns). The base
 `object_state` row is preserved -- ZODB still tracks the object's lifecycle.
 
@@ -445,7 +445,7 @@ with PG-backed implementations:
   `CatalogContentListingObject.__getattr__()`.
 
 - **Blocked methods**: ZCatalog methods that would return wrong/empty data
-  (`getAllBrains`, `searchAll`, `getobject`, etc.) raise `NotImplementedError`.
+  (`searchAll`, `getobject`, etc.) raise `NotImplementedError`.
 
 - **Deprecated proxy**: `search()` emits `DeprecationWarning` and
   delegates to `searchResults()`.
