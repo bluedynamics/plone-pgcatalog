@@ -1,5 +1,7 @@
 # plone.pgcatalog
 
+**Cloudbrine Catalog**, part of [Cloudbrine](https://cloudbrine.org/)
+
 PostgreSQL-backed catalog for Plone, replacing ZCatalog BTrees indexes with SQL queries on JSONB.
 
 Requires [zodb-pgjsonb](https://github.com/bluedynamics/zodb-pgjsonb) as the ZODB storage backend.
@@ -124,7 +126,7 @@ To use plone.pgcatalog in your own distribution, add it to `profiles.json`:
 
 ## Documentation
 
-Rendered documentation: **https://bluedynamics.github.io/plone-pgcatalog/**
+Rendered documentation: **https://plone-pgcatalog.cloudbrine.org/**
 
 - [Architecture](https://github.com/bluedynamics/plone-pgcatalog/blob/main/docs/sources/explanation/architecture.md) -- design, index registry, query translation
 - [BENCHMARKS.md](https://github.com/bluedynamics/plone-pgcatalog/blob/main/BENCHMARKS.md) -- performance comparison vs RelStorage+ZCatalog

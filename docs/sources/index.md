@@ -1,6 +1,8 @@
-# plone.pgcatalog
+# Cloudbrine Catalog
 
 <!-- diataxis: landing -->
+
+`plone.pgcatalog` is part of [Cloudbrine](https://cloudbrine.org/).
 
 ```{image} _static/logo-400.png
 :alt: plone.pgcatalog logo

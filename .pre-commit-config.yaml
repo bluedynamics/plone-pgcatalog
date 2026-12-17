@@ -1,3 +1,5 @@
+exclude: '^docs/sources/_static/mermaid/'
+
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.7
