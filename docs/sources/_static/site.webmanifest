@@ -2,7 +2,7 @@
     "name": "plone.pgcatalog",
     "short_name": "pgcatalog",
     "description": "PostgreSQL-backed catalog for Plone, replacing ZCatalog BTrees with SQL queries on JSONB.",
-    "start_url": "/plone-pgcatalog/",
+    "start_url": "/",
     "display": "browser",
     "background_color": "#1a1a2e",
     "theme_color": "#06b6d4",

@@ -36,7 +36,7 @@ target = "plone"
 
 [project.urls]
 Homepage = "https://github.com/bluedynamics/plone-pgcatalog"
-Documentation = "https://bluedynamics.github.io/plone-pgcatalog/"
+Documentation = "https://plone-pgcatalog.cloudbrine.org/"
 Repository = "https://github.com/bluedynamics/plone-pgcatalog"
 Changelog = "https://github.com/bluedynamics/plone-pgcatalog/blob/main/CHANGES.md"
 Issues = "https://github.com/bluedynamics/plone-pgcatalog/issues"

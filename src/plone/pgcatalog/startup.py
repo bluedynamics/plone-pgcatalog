@@ -108,7 +108,7 @@ def _detect_languages_from_db(db):  # pragma: no cover
 
 
 _DOCS_LOCALE_URL = (
-    "https://bluedynamics.github.io/plone-pgcatalog/how-to/"
+    "https://plone-pgcatalog.cloudbrine.org/how-to/"
     "deploy-production.html#database-locale"
 )
 

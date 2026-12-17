@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.1 (unreleased)
+
+### Changed
+
+- The startup warning about the database locale links to the
+  documentation at its new address.
+
+### Documentation
+
+- The documentation moved to https://plone-pgcatalog.cloudbrine.org/.
+  Old addresses redirect there. The pages no longer load fonts or
+  scripts from other servers.
+
 ## 1.0.0 (2026-12-11)
 
 ### Fixed
