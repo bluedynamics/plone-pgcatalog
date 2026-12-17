@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "plone.pgcatalog"
 dynamic = ["version"]
-description = "PostgreSQL-backed catalog for Plone replacing ZCatalog BTrees indexes"
+description = "Cloudbrine Catalog: PostgreSQL-backed catalog for Plone replacing ZCatalog BTrees indexes"
 readme = "README.md"
 license = "GPL-2.0-only"
 requires-python = ">=3.12"

@@ -1,5 +1,7 @@
 # plone.pgcatalog
 
+**Cloudbrine Catalog**, part of [Cloudbrine](https://cloudbrine.org/)
+
 PostgreSQL-backed catalog for Plone, replacing ZCatalog BTrees indexes with SQL queries on JSONB.
 
 Requires [zodb-pgjsonb](https://github.com/bluedynamics/zodb-pgjsonb) as the ZODB storage backend.

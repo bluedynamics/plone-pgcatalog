@@ -2,7 +2,8 @@
 
 # -- Project information -----------------------------------------------------
 
-project = "plone.pgcatalog"
+project = "Cloudbrine Catalog · plone.pgcatalog"
+html_title = project
 copyright = "2026, Klein & Partner KG"  # noqa: A001
 author = "Jens Klein and contributors"
 release = "1.0"

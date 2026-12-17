@@ -13,6 +13,10 @@
   Old addresses redirect there. The pages no longer load fonts or
   scripts from other servers.
 
+- The documentation, the README and the package description carry the
+  product name Cloudbrine Catalog. The package name stays
+  `plone.pgcatalog`.
+
 ## 1.0.0 (2026-12-11)
 
 ### Fixed

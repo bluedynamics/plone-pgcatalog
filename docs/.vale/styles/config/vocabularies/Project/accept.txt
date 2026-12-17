@@ -18,6 +18,7 @@ Ceph
 [Ss]ystemd
 HAProxy
 Caddy
+Cloudbrine
 
 # ZODB / Python ecosystem
 RelStorage
