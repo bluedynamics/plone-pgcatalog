@@ -17,13 +17,13 @@ for the OCR-probe decision in the design doc.
 | `parsers_details_3_2_3_full.json` | `apache/tika:3.2.3.0-full` | 2026-10-01 |
 | `rmeta_3_2_3_compound_zip.json` | `apache/tika:3.2.3.0` | 2026-10-01 |
 | `rmeta_3_2_3_image_exif.json` | `apache/tika:3.2.3.0` | 2026-10-01 |
-| `parsers_details_4_1_0_stock.json` | `apache/tika@sha256:06bcdbd0…`, the digest aaf-prod runs | 2026-10-02 |
+| `parsers_details_4_1_0_stock.json` | `apache/tika@sha256:06bcdbd0…`, the digest a production site runs | 2026-10-02 |
 | `parsers_details_4_1_0_full.json` | `apache/tika:4.1.0-full` | 2026-10-02 |
 | `rmeta_4_1_0_compound_zip.json` | the production digest | 2026-10-02 |
 | `rmeta_4_1_0_image_exif.json` | the production digest | 2026-10-02 |
 
 The 3.x set was taken at a 1 GiB limit, which is what #222 reported. The
-4.1.0 set was taken at 2 GiB, the limit aaf-prod actually runs. Payloads
+4.1.0 set was taken at 2 GiB, the limit that production site runs. Payloads
 are the same two documents throughout: a ZIP holding `vertrag.txt` and
 `anhang.txt`, and a 4000x3000 JPEG carrying an EXIF `ImageDescription`.
 Generators are in the appendix of the design doc.

@@ -19,6 +19,9 @@
 
 - The sdist no longer ships the vendored Mermaid and font files of the documentation.
 
+- Code comments, test docstrings and older changelog entries describe
+  the site where a problem showed up in general terms instead of naming it.
+
 ## 1.0.0 (2026-12-11)
 
 ### Fixed
@@ -984,7 +987,7 @@
 ### Removed
 
 - Drop the project-specific `idx_os_cat_events_upcoming` partial index. Its
-  `WHERE` referenced `show_in_sidecalendar` (an AAF project field, not generic
+  `WHERE` referenced `show_in_sidecalendar` (a project's own field, not generic
   Plone) and it was never used by the planner. The sidecalendar slowness it
   targeted (#131) was resolved generically once `path` became a typed column
   (#132, accurate stats for the selective path predicate) and boolean queries
@@ -1248,7 +1251,7 @@
   Plone indexes when they are missing from the ``IndexRegistry`` —
   previously the miss fell through to ``_handle_field`` which emits
   ``idx->>'name'``, bypassing the dedicated typed columns and their
-  indexes.  On aaf-6 prod this produced 4-9 second seq-scans over a
+  indexes.  On a production site this produced 4-9 second seq-scans over a
   450k-row ``object_state`` table for every folder-listing query,
   saturating the worker pool and causing intermittent Varnish
   backend-fetch errors.  Resolution happens via a new
@@ -1284,7 +1287,7 @@
   ``'46.1' <= '5.0' <= '49.0'`` included values outside the range.
   ``_field_range`` now sorts min/max and casts ``idx->>'key'`` to
   ``::numeric`` when the range values are ``int`` / ``float``.  String
-  values (ISO dates etc.) keep text comparison.  Affected aaf-6 prod
+  values (ISO dates etc.) keep text comparison.  Affected a production site's
   map-widget bbox filter via ``collective.collectionfilter`` — closes
   #150.
 
@@ -1503,7 +1506,7 @@ Closes #146.
 ### Fixed
 
 - Migration install handler silently dropped every
-  `DateRecurringIndex` (DRI) — e.g. `plone.app.event`'s / `bda.aaf.site`'s
+  `DateRecurringIndex` (DRI) — e.g. `plone.app.event`'s or an add-on's
   `general_start` / `general_end` — when replacing a foreign
   `portal_catalog` with `PlonePGCatalogTool`.  `_snapshot_catalog`
   correctly captured the stored `attr_recurdef` / `attr_until`
