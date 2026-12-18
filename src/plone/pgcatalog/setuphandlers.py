@@ -421,7 +421,7 @@ def _build_extra(entry):
     if entry.get("meta_type") == "ZCTextIndex" and source_attrs:
         extra.doc_attr = source_attrs[0]
 
-    # DateRecurringIndex (plone.app.event / bda.aaf.site etc.):
+    # DateRecurringIndex (plone.app.event, add-ons):
     # the constructor expects extra.recurdef / extra.until — without
     # these, DateRecurringIndex.__init__ raises AttributeError and the
     # index silently fails to restore.  Default to empty strings so the

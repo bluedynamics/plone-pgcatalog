@@ -101,7 +101,7 @@ class TestKeywordIndex:
         """Regression for #152: a caller accidentally passing a non-string,
         non-iterable value (e.g. a Zope ``DateTime``, a number, etc.) must
         not crash the query builder with ``TypeError: object is not
-        iterable``.  Observed on aaf-6 prod where an addon passed a
+        iterable``.  Observed on a production site where an addon passed a
         ``DateTime`` through a keyword criterion by mistake.
         """
 
@@ -1035,7 +1035,7 @@ class TestFieldRangeNumeric:
     2. Lexicographic string comparison on ``idx->>'key'`` — wrong for
        numeric fields (``'46.1' <= '5.0' <= '49.0'`` returns true).
 
-    Both shipped together — the map-widget bbox filter on aaf-6 silently
+    Both shipped together — the map-widget bbox filter on a production site silently
     returned zero rows.
     """
 
@@ -1307,7 +1307,7 @@ class TestBuiltinIndexFallbackDispatch:
     state), `_process_index` used to fall through to `_handle_field` which
     emits `idx->>'name'` — bypassing the dedicated column and its index.
 
-    On aaf-6 prod that produced ~9-second seq-scans on 450k-row
+    On a production site that produced ~9-second seq-scans on 450k-row
     object_state tables.  Built-in indexes must always route to the
     correct handler even without a registry entry.
     """

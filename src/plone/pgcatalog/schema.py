@@ -177,7 +177,7 @@ CREATE INDEX IF NOT EXISTS idx_os_cat_nav_visible
     WHERE path IS NOT NULL AND (idx->>'exclude_from_nav')::boolean = false;
 
 -- Removed: idx_os_cat_events_upcoming was a project-specific partial index
--- (its WHERE referenced `show_in_sidecalendar`, an AAF field, not a generic
+-- (its WHERE referenced `show_in_sidecalendar`, a project's own field, not a generic
 -- Plone one) and was never used by the planner (0 scans on the very
 -- deployment it was built for — superseded there by a project-applied index).
 -- The original sidecalendar slowness (#131) was resolved generically once

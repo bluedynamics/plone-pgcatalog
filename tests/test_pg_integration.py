@@ -2098,7 +2098,7 @@ class TestGopipAfterReorder(_PGLayerTest):
 
 
 class _PrependOrdering(DefaultOrdering):
-    """Inserts new items at the top, like bda.aaf.site's "prepend" ordering."""
+    """Inserts new items at the top, like an add-on's "prepend" ordering."""
 
     def notifyAdded(self, id):  # noqa: A002
         order = self._order(True)
