@@ -1084,7 +1084,19 @@ class _QueryBuilder:
         if len(paths) > _MAX_PATHS:
             raise ValueError("Too many paths in query")
 
-        paths = [_validate_path(p) for p in paths]  # validates AND normalizes
+        # Drop paths no object can have: ZCatalog's ExtendedPathIndex returns
+        # no results for them, and plone.restapi relies on that (issue #310).
+        # _validate_path stays the guard so only valid, normalized paths reach
+        # the SQL parameters.
+        validated = []
+        for p in paths:
+            try:
+                validated.append(_validate_path(p))
+            except ValueError:
+                continue
+        paths = validated
+        if not paths:
+            return  # nothing valid to query
 
         # Dispatch: the built-in "path" index lives in typed columns
         # (path, parent_path, path_depth).  Custom path indexes
