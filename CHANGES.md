@@ -17,6 +17,8 @@
   product name Cloudbrine Catalog. The package name stays
   `plone.pgcatalog`.
 
+- The sdist no longer ships the vendored Mermaid and font files of the documentation.
+
 ## 1.0.0 (2026-12-11)
 
 ### Fixed
