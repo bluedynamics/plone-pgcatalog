@@ -34,6 +34,7 @@ The hook only runs SQL: writing ZODB objects there would deadlock
 
 from Acquisition import aq_base
 from plone.pgcatalog import maintenance
+from plone.pgcatalog.columns import subtree_like
 from plone.pgcatalog.gopip import _has_explicit_ordering
 from plone.pgcatalog.gopip import _register_container
 from plone.pgcatalog.indexing import uncatalog_assignments
@@ -116,12 +117,6 @@ _HIDE_SUBTREE_SQL = (
     "SELECT 'security', zoid, path, %(tid)s FROM hidden "
     f"ORDER BY path {_QUEUE_CONFLICT}"
 )
-
-
-def _like_prefix(path):
-    """LIKE pattern for the rows strictly below *path*."""
-    escaped = path.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return escaped + "/%"
 
 
 def _pre_undo_rows(cursor, restored, deleted):
@@ -293,7 +288,7 @@ def hide_undone(cursor, tid, restored, deleted, entries=None):
     )
     hidden = 0
     for root in roots:
-        cursor.execute(_HIDE_SUBTREE_SQL, {"like": _like_prefix(root), "tid": tid})
+        cursor.execute(_HIDE_SUBTREE_SQL, {"like": subtree_like(root), "tid": tid})
         hidden += cursor.rowcount
 
     if not recatalog and not hidden:

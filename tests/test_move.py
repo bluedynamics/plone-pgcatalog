@@ -6,6 +6,7 @@ Written TDD-style: these tests are written BEFORE the implementation.
 
 from plone.pgcatalog.indexing import catalog_object
 from plone.pgcatalog.pending import _local
+from plone.pgcatalog.processor import _apply_path_move
 from tests.conftest import insert_object
 from unittest import mock
 
@@ -58,26 +59,14 @@ def _get_row(conn, zoid):
 
 
 def _execute_bulk_path_update(conn, old_prefix, new_prefix, depth_delta):
-    """Execute the bulk path update SQL (same as processor.finalize uses).
+    """Execute the bulk path update that processor.finalize runs.
 
-    Path data lives in typed columns only since #132; idx JSONB is not
-    touched by bulk path updates.
+    Calls the production function instead of a copy of its SQL, so the
+    tests follow changes to the statement (#314).  Path data lives in
+    typed columns only since #132; idx JSONB is not touched.
     """
-    conn.execute(
-        """
-        UPDATE object_state SET
-            path = %(new)s || substring(path FROM length(%(old)s) + 1),
-            parent_path = %(new)s || substring(parent_path FROM length(%(old)s) + 1),
-            path_depth = path_depth + %(dd)s
-        WHERE path LIKE %(like)s
-        """,
-        {
-            "old": old_prefix,
-            "new": new_prefix,
-            "dd": depth_delta,
-            "like": old_prefix + "/%",
-        },
-    )
+    with conn.cursor() as cursor:
+        _apply_path_move(cursor, old_prefix, new_prefix, depth_delta)
     conn.commit()
 
 
@@ -234,6 +223,74 @@ class TestParentNotMatchedByLike:
 
         row = _get_row(conn, 106)  # /plone/target/doc-b
         assert row["path"] == "/plone/target/doc-b"
+
+
+class TestBulkPathUpdateLikeWildcards:
+    """The bulk move must not rewrite siblings that only match as a LIKE
+    wildcard (#314).  Runs the real ``CatalogStateProcessor.finalize()``.
+    """
+
+    def setup_method(self):
+        try:
+            _local.pending_moves.clear()
+        except AttributeError:
+            pass
+
+    def _setup(self, conn):
+        tree = [
+            (500, "/plone/my_folder"),
+            (501, "/plone/my_folder/a"),
+            (502, "/plone/my-folder"),
+            (503, "/plone/my-folder/b"),
+            (504, "/plone/my.folder"),
+            (505, "/plone/my.folder/c"),
+            (506, "/plone/50%"),
+            (507, "/plone/50%/d"),
+            (508, "/plone/50abc"),
+            (509, "/plone/50abc/e"),
+        ]
+        for zoid, path in tree:
+            insert_object(conn, zoid=zoid)
+            catalog_object(conn, zoid=zoid, path=path, idx={"Title": path})
+        conn.commit()
+
+    def _finalize_move(self, conn, old_prefix, new_prefix, depth_delta):
+        from plone.pgcatalog.pending import add_pending_move
+        from plone.pgcatalog.processor import CatalogStateProcessor
+
+        transaction.begin()
+        try:
+            add_pending_move(old_prefix, new_prefix, depth_delta)
+            with conn.cursor() as cursor:
+                CatalogStateProcessor().finalize(cursor)
+            conn.commit()
+        finally:
+            transaction.abort()
+
+    def test_underscore_moves_own_descendants(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        self._setup(conn)
+        self._finalize_move(conn, "/plone/my_folder", "/plone/renamed", 0)
+        row = _get_row(conn, 501)
+        assert row["path"] == "/plone/renamed/a"
+        assert row["parent_path"] == "/plone/renamed"
+
+    def test_underscore_leaves_siblings(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        self._setup(conn)
+        self._finalize_move(conn, "/plone/my_folder", "/plone/renamed", 0)
+        assert _get_row(conn, 503)["path"] == "/plone/my-folder/b"
+        assert _get_row(conn, 503)["parent_path"] == "/plone/my-folder"
+        assert _get_row(conn, 505)["path"] == "/plone/my.folder/c"
+        assert _get_row(conn, 505)["parent_path"] == "/plone/my.folder"
+
+    def test_percent_leaves_siblings(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        self._setup(conn)
+        self._finalize_move(conn, "/plone/50%", "/plone/half", 0)
+        assert _get_row(conn, 507)["path"] == "/plone/half/d"
+        assert _get_row(conn, 509)["path"] == "/plone/50abc/e"
+        assert _get_row(conn, 509)["parent_path"] == "/plone/50abc"
 
 
 # ===========================================================================

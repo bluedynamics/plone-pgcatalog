@@ -33,6 +33,7 @@ from plone.pgcatalog.backends import get_backend
 from plone.pgcatalog.brain import CatalogSearchResults
 from plone.pgcatalog.brain import PGCatalogBrain
 from plone.pgcatalog.columns import DERIVED_INDEX_KEYS
+from plone.pgcatalog.columns import escape_like
 from plone.pgcatalog.columns import get_registry
 from plone.pgcatalog.extraction import extract_from_translators
 from plone.pgcatalog.extraction import extract_idx
@@ -1710,10 +1711,7 @@ class PlonePGCatalogTool(UniqueObject, Folder):
         if filterpath:
             where += " AND path LIKE %(prefix)s"
             # Escape LIKE wildcards in user input, then add trailing %
-            safe = (
-                filterpath.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            )
-            params["prefix"] = safe + "%"
+            params["prefix"] = escape_like(filterpath) + "%"
 
         sql = (
             "SELECT zoid, path, idx->>'portal_type' AS portal_type, "
