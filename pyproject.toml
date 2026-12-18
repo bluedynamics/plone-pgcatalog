@@ -64,7 +64,11 @@ test = [
 ]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["example/"]
+exclude = [
+    "example/",
+    "/docs/sources/_static/mermaid/",
+    "/docs/sources/_static/fonts/",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/plone"]
