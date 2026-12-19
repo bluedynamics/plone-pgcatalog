@@ -5,7 +5,9 @@ from datetime import datetime
 from datetime import UTC
 from plone.pgcatalog.columns import compute_path_info
 from plone.pgcatalog.columns import convert_value
+from plone.pgcatalog.columns import escape_like
 from plone.pgcatalog.columns import language_to_regconfig
+from plone.pgcatalog.columns import subtree_like
 
 
 class TestConvertValue:
@@ -261,3 +263,30 @@ class TestResolveDateBound:
 
         assert resolve_date_bound([], "min") is None
         assert resolve_date_bound((), "max") is None
+
+
+class TestLikeHelpers:
+    """LIKE patterns built from paths escape the wildcards (#314)."""
+
+    def test_escape_underscore(self):
+        assert escape_like("/plone/my_folder") == "/plone/my\\_folder"
+
+    def test_escape_percent(self):
+        assert escape_like("/plone/50%") == "/plone/50\\%"
+
+    def test_escape_backslash_first(self):
+        # A backslash in the input must not turn into an escape of the
+        # character that follows it.
+        assert escape_like("a\\_b") == "a\\\\\\_b"
+
+    def test_escape_plain_path_unchanged(self):
+        assert escape_like("/plone/folder-1.x") == "/plone/folder-1.x"
+
+    def test_subtree_like(self):
+        assert subtree_like("/plone/my_folder") == "/plone/my\\_folder/%"
+
+    def test_subtree_like_trailing_slash(self):
+        assert subtree_like("/plone/folder/") == "/plone/folder/%"
+
+    def test_subtree_like_root(self):
+        assert subtree_like("/") == "/%"

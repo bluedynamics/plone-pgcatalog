@@ -9,10 +9,12 @@ string-formatted into SQL.  Index names are resolved dynamically via the
 """
 
 from datetime import UTC
+from plone.pgcatalog.columns import compute_path_info
 from plone.pgcatalog.columns import ensure_date_param as _ensure_date_param
 from plone.pgcatalog.columns import get_registry
 from plone.pgcatalog.columns import IndexType
 from plone.pgcatalog.columns import resolve_date_bound as _resolve_date_bound
+from plone.pgcatalog.columns import subtree_like
 from plone.pgcatalog.columns import validate_identifier
 from plone.pgcatalog.utils import get_current_language
 from plone.pgcatalog.utils import strip_nul
@@ -1119,7 +1121,7 @@ class _QueryBuilder:
                 f"({expr_path} = %({p})s OR {expr_path} LIKE %({p_like})s)"
             )
             self.params[p] = paths[0]
-            self.params[p_like] = paths[0].rstrip("/") + "/%"
+            self.params[p_like] = subtree_like(paths[0])
         else:
             parts = []
             for i, path in enumerate(paths):
@@ -1129,7 +1131,7 @@ class _QueryBuilder:
                     f"({expr_path} = %({p})s OR {expr_path} LIKE %({p_like})s)"
                 )
                 self.params[p] = path
-                self.params[p_like] = path.rstrip("/") + "/%"
+                self.params[p_like] = subtree_like(path)
             self.clauses.append(f"({' OR '.join(parts)})")
 
     def _path_exact(self, expr_path, paths):
@@ -1156,8 +1158,6 @@ class _QueryBuilder:
 
     def _path_limited(self, expr_path, expr_depth, path, depth):
         """depth=N (N>1): subtree limited to N levels below path."""
-        from plone.pgcatalog.columns import compute_path_info
-
         _, base_depth = compute_path_info(path)
         max_depth = base_depth + depth
 
@@ -1166,7 +1166,7 @@ class _QueryBuilder:
         self.clauses.append(
             f"({expr_path} LIKE %({p_like})s AND {expr_depth} <= %({p_depth})s)"
         )
-        self.params[p_like] = path.rstrip("/") + "/%"
+        self.params[p_like] = subtree_like(path)
         self.params[p_depth] = max_depth
 
     def _path_navtree(self, expr_path, expr_parent, path, depth, navtree_start):

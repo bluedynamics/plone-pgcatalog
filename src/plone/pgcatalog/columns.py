@@ -27,12 +27,14 @@ __all__ = [
     "compute_path_info",
     "convert_value",
     "ensure_date_param",
+    "escape_like",
     "extract_extra_idx_columns",
     "get_extra_idx_column_for_key",
     "get_extra_idx_columns",
     "get_registry",
     "language_to_regconfig",
     "register_extra_idx_column",
+    "subtree_like",
     "validate_identifier",
 ]
 
@@ -458,6 +460,22 @@ def compute_path_info(path):
     parent = "/" if depth <= 1 else "/" + "/".join(parts[:-1])
 
     return parent, depth
+
+
+def escape_like(text):
+    """Escape ``text`` for use as a literal inside a ``LIKE`` pattern.
+
+    ``_`` and ``%`` are wildcards in ``LIKE``, and ``_`` is common in
+    ids: unescaped, ``/plone/my_folder/%`` also matches
+    ``/plone/my-folder/...`` (#314).  Backslash is PostgreSQL's default
+    escape character, so no ``ESCAPE`` clause is needed.
+    """
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def subtree_like(path):
+    """``LIKE`` pattern for the rows strictly below ``path``."""
+    return escape_like(path.rstrip("/")) + "/%"
 
 
 # --------------------------------------------------------------------------

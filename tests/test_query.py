@@ -427,6 +427,16 @@ class TestPathIndex:
         ]
         assert like_val
 
+    def test_subtree_like_escapes_wildcards(self):
+        # "_" is a LIKE wildcard; unescaped it matches /plone/my-folder/... (#314)
+        qr = build_query({"path": "/plone/my_folder"})
+        assert "/plone/my\\_folder/%" in qr["params"].values()
+        assert "/plone/my_folder" in qr["params"].values()  # exact match stays
+
+    def test_limited_like_escapes_wildcards(self):
+        qr = build_query({"path": {"query": "/plone/my_folder", "depth": 2}})
+        assert "/plone/my\\_folder/%" in qr["params"].values()
+
     def test_exact_depth_0(self):
         qr = build_query({"path": {"query": "/plone/folder", "depth": 0}})
         assert "path = " in qr["where"]

@@ -308,6 +308,67 @@ class TestPathEdgeCases:
 
 
 # ---------------------------------------------------------------------------
+# LIKE wildcards in ids (#314)
+# ---------------------------------------------------------------------------
+#
+#   /plone/my_folder               (zoid=400)
+#   /plone/my_folder/a             (zoid=401)
+#   /plone/my-folder               (zoid=402)  "_" would match "-" ...
+#   /plone/my-folder/b             (zoid=403)
+#   /plone/my.folder               (zoid=404)  ... and "."
+#   /plone/my.folder/c             (zoid=405)
+#
+
+
+def _setup_wildcard_tree(conn):
+    tree = [
+        (400, "/plone/my_folder", "/tg/my_group"),
+        (401, "/plone/my_folder/a", "/tg/my_group/a"),
+        (402, "/plone/my-folder", "/tg/my-group"),
+        (403, "/plone/my-folder/b", "/tg/my-group/b"),
+        (404, "/plone/my.folder", "/tg/my.group"),
+        (405, "/plone/my.folder/c", "/tg/my.group/c"),
+    ]
+    from plone.pgcatalog.columns import compute_path_info
+
+    for zoid, path, tg_path in tree:
+        tg_parent, tg_depth = compute_path_info(tg_path)
+        insert_object(conn, zoid=zoid)
+        catalog_object(
+            conn,
+            zoid=zoid,
+            path=path,
+            idx={
+                "Title": path,
+                "tgpath": tg_path,
+                "tgpath_parent": tg_parent,
+                "tgpath_depth": tg_depth,
+            },
+        )
+    conn.commit()
+
+
+class TestLikeWildcardsInIds:
+    def test_subtree_excludes_siblings(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _setup_wildcard_tree(conn)
+        zoids = _query_zoids(conn, {"path": "/plone/my_folder"})
+        assert set(zoids) == {400, 401}
+
+    def test_limited_depth_excludes_siblings(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _setup_wildcard_tree(conn)
+        zoids = _query_zoids(conn, {"path": {"query": "/plone/my_folder", "depth": 2}})
+        assert set(zoids) == {401}
+
+    def test_idx_path_index_subtree_excludes_siblings(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _setup_wildcard_tree(conn)
+        zoids = _query_zoids(conn, {"tgpath": "/tg/my_group"})
+        assert set(zoids) == {400, 401}
+
+
+# ---------------------------------------------------------------------------
 # Additional PathIndex in idx JSONB (tgpath)
 # ---------------------------------------------------------------------------
 #

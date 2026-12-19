@@ -10,6 +10,7 @@ from plone.pgcatalog.backends import get_backend
 from plone.pgcatalog.columns import compute_path_info
 from plone.pgcatalog.columns import extract_extra_idx_columns
 from plone.pgcatalog.columns import get_extra_idx_columns
+from plone.pgcatalog.columns import subtree_like
 from plone.pgcatalog.gopip import sync_folder_ranks
 from plone.pgcatalog.mimetypes import content_types_from_env
 from plone.pgcatalog.mimetypes import matches
@@ -117,6 +118,34 @@ def _partial_meta_update(idx_updates):
             "meta_patch": Json(
                 {name: value for name, value in patch.items() if value is not None}
             ),
+        },
+    )
+
+
+_PATH_MOVE_SQL = """
+    UPDATE object_state SET
+        path = %(new)s || substring(path FROM length(%(old)s) + 1),
+        parent_path = %(new)s || substring(parent_path FROM length(%(old)s) + 1),
+        path_depth = path_depth + %(dd)s
+    WHERE path LIKE %(like)s
+"""
+
+
+def _apply_path_move(cursor, old_prefix, new_prefix, depth_delta):
+    """Move the rows strictly below ``old_prefix`` to ``new_prefix``.
+
+    One UPDATE per moved subtree; the moved object itself is reindexed
+    separately.  Touches the typed path columns only, idx carries no
+    path keys (#132).  The LIKE pattern is escaped: an unescaped ``_``
+    in ``old_prefix`` also matched siblings such as ``my-folder`` (#314).
+    """
+    cursor.execute(
+        _PATH_MOVE_SQL,
+        {
+            "old": old_prefix,
+            "new": new_prefix,
+            "dd": depth_delta,
+            "like": subtree_like(old_prefix),
         },
     )
 
@@ -314,21 +343,7 @@ class CatalogStateProcessor:
         # See: docs/plans/2026-04-15-strip-path-from-idx-jsonb.md (#132)
         moves = pop_all_pending_moves()
         for old_prefix, new_prefix, depth_delta in moves:
-            cursor.execute(
-                """
-                UPDATE object_state SET
-                    path = %(new)s || substring(path FROM length(%(old)s) + 1),
-                    parent_path = %(new)s || substring(parent_path FROM length(%(old)s) + 1),
-                    path_depth = path_depth + %(dd)s
-                WHERE path LIKE %(like)s
-                """,
-                {
-                    "old": old_prefix,
-                    "new": new_prefix,
-                    "dd": depth_delta,
-                    "like": old_prefix + "/%",
-                },
-            )
+            _apply_path_move(cursor, old_prefix, new_prefix, depth_delta)
             log.info(
                 "Bulk path update: %s -> %s (%+d depth)",
                 old_prefix,

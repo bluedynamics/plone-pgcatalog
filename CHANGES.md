@@ -2,6 +2,18 @@
 
 ## 1.0.1 (unreleased)
 
+### Fixed
+
+- Renaming or moving a folder whose id contains `_` also rewrote the
+  catalog paths of a sibling folder's content when the sibling's id
+  differed only at those positions, such as `my-folder` or `my.folder`
+  for `my_folder`. Path queries for a subtree returned the siblings'
+  content as well. `_` and `%` are wildcards in SQL `LIKE`, and the
+  path patterns did not escape them. All path patterns are escaped now.
+  Paths an earlier move already rewrote stay wrong: a full reindex of the
+  affected objects, or a catalog rebuild, writes their real paths
+  again. #314
+
 ### Changed
 
 - The startup warning about the database locale links to the
