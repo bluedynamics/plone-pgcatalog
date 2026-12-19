@@ -489,7 +489,9 @@ class TestPathIndex:
         assert "OR" in qr["where"]
 
     def test_invalid_path_dropped_like_zcatalog(self):
-        qr = build_query({"path": {"query": "/Plonehttp:/example.com/2026", "depth": 0}})
+        qr = build_query(
+            {"path": {"query": "/Plonehttp:/example.com/2026", "depth": 0}}
+        )
         assert qr["params"] == {}
         assert "FALSE" in qr["where"].split(" AND ")
         assert qr["where"] != build_query({})["where"]

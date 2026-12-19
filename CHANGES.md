@@ -10,6 +10,7 @@
   query. Invalid paths are now dropped from the query's path list; when none
   remain the query matches nothing. Relative paths are normalized as
   ExtendedPathIndex does. #310
+
 - Renaming or moving a folder whose id contains `_` also rewrote the
   catalog paths of a sibling folder's content when the sibling's id
   differed only at those positions, such as `my-folder` or `my.folder`
