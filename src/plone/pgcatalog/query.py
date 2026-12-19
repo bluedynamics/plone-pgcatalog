@@ -1077,26 +1077,30 @@ class _QueryBuilder:
 
         paths = [query_val] if isinstance(query_val, str) else list(query_val)
         # Filter empty/blank paths — ZCatalog silently ignores them
-        paths = [p for p in paths if p and p.strip()]
+        paths = [p for p in paths if p and (not isinstance(p, str) or p.strip())]
         if not paths:
             return  # nothing to query
 
         if len(paths) > _MAX_PATHS:
             raise ValueError("Too many paths in query")
 
-        # Drop paths no object can have: ZCatalog's ExtendedPathIndex returns
-        # no results for them, and plone.restapi relies on that (issue #310).
-        # _validate_path stays the guard so only valid, normalized paths reach
-        # the SQL parameters.
+        # Drop paths outside the allowed pattern: ZCatalog's ExtendedPathIndex
+        # returns no results for them, and plone.restapi relies on that
+        # (issue #310).  _validate_path stays the guard so only valid,
+        # normalized paths reach the SQL parameters.
         validated = []
         for p in paths:
             try:
                 validated.append(_validate_path(p))
             except ValueError:
+                if not isinstance(p, str):
+                    raise
                 continue
         paths = validated
         if not paths:
-            return  # nothing valid to query
+            # All paths were dropped: match nothing, never the whole catalog.
+            self.clauses.append("FALSE")
+            return
 
         # Dispatch: the built-in "path" index lives in typed columns
         # (path, parent_path, path_depth).  Custom path indexes
@@ -1343,10 +1347,14 @@ def _coerce_zoid(value):
 def _validate_path(path):
     """Validate a path string.  Raises ValueError on invalid input.
 
-    Returns the normalized path (consecutive slashes collapsed).
+    Returns the normalized path (relative paths rooted and consecutive
+    slashes collapsed, as ExtendedPathIndex does).
     """
     if not isinstance(path, str):
         raise ValueError(f"Path must be a string, got {type(path).__name__}")
+    # ExtendedPathIndex prepends a slash to relative paths before matching.
+    if not path.startswith("/"):
+        path = "/" + path
     # Collapse consecutive slashes (e.g. "//foo//bar" -> "/foo/bar")
     while "//" in path:
         path = path.replace("//", "/")

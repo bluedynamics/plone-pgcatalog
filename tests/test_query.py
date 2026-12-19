@@ -489,14 +489,21 @@ class TestPathIndex:
         assert "OR" in qr["where"]
 
     def test_invalid_path_dropped_like_zcatalog(self):
-        qr = build_query({"path": "no-leading-slash"})
+        qr = build_query({"path": {"query": "/Plonehttp:/example.com/2026", "depth": 0}})
         assert qr["params"] == {}
-        assert qr["where"] == "idx IS NOT NULL"
+        assert "FALSE" in qr["where"].split(" AND ")
+        assert qr["where"] != build_query({})["where"]
+
+    def test_relative_path_normalized(self):
+        qr = build_query({"path": {"query": "plone/folder", "depth": 0}})
+        assert list(qr["params"].values()) == ["/plone/folder"]
+        assert "FALSE" not in qr["where"].split(" AND ")
 
     def test_sql_injection_in_path_dropped(self):
         qr = build_query({"path": "/plone'; DROP TABLE object_state;--"})
         assert qr["params"] == {}
         assert "DROP TABLE" not in qr["where"]
+        assert "FALSE" in qr["where"].split(" AND ")
 
     def test_valid_and_invalid_paths_keeps_only_valid(self):
         qr = build_query(

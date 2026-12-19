@@ -385,6 +385,14 @@ class TestPathIntegration:
         # Direct children of /plone: doc1, doc2, folder1, news (NOT sub-doc)
         assert set(zoids) == {100, 101, 102, 104}
 
+    def test_invalid_path_matches_nothing(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        _setup_test_data(conn)
+        zoids = _query_zoids(
+            conn, {"path": {"query": "/Plonehttp:/example.com/2026", "depth": 0}}
+        )
+        assert zoids == []
+
 
 # ---------------------------------------------------------------------------
 # Combined queries
