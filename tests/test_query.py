@@ -488,17 +488,35 @@ class TestPathIndex:
         qr = build_query({"path": {"query": ["/plone/folder1", "/plone/folder2"]}})
         assert "OR" in qr["where"]
 
-    def test_invalid_path_rejected(self):
-        import pytest
+    def test_invalid_path_dropped_like_zcatalog(self):
+        qr = build_query(
+            {"path": {"query": "/Plonehttp:/example.com/2026", "depth": 0}}
+        )
+        assert qr["params"] == {}
+        assert "FALSE" in qr["where"].split(" AND ")
+        assert qr["where"] != build_query({})["where"]
 
-        with pytest.raises(ValueError, match="Invalid path"):
-            build_query({"path": "no-leading-slash"})
+    def test_relative_path_normalized(self):
+        qr = build_query({"path": {"query": "plone/folder", "depth": 0}})
+        assert list(qr["params"].values()) == ["/plone/folder"]
+        assert "FALSE" not in qr["where"].split(" AND ")
 
-    def test_sql_injection_in_path_rejected(self):
-        import pytest
+    def test_sql_injection_in_path_dropped(self):
+        qr = build_query({"path": "/plone'; DROP TABLE object_state;--"})
+        assert qr["params"] == {}
+        assert "DROP TABLE" not in qr["where"]
+        assert "FALSE" in qr["where"].split(" AND ")
 
-        with pytest.raises(ValueError, match="Invalid path"):
-            build_query({"path": "/plone'; DROP TABLE object_state;--"})
+    def test_valid_and_invalid_paths_keeps_only_valid(self):
+        qr = build_query(
+            {
+                "path": {
+                    "query": ["/plone/docs", "/Plonehttp:/example.com/2026"],
+                    "depth": 0,
+                }
+            }
+        )
+        assert list(qr["params"].values()) == ["/plone/docs"]
 
 
 # ---------------------------------------------------------------------------
