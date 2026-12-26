@@ -687,6 +687,322 @@ class TestEnqueueUnit:
         assert (row["status"], row["attempts"], row["error"]) == (status, 2, "kept")
 
 
+class TestPerBlobContentTypes:
+    """Per-blob MIME gating and queue content_type (#184)."""
+
+    def _insert_blob(self, conn, zoid, tid=1, data=b"fake-pdf-data"):
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO blob_state (zoid, tid, blob_size, data) "
+                "VALUES (%(zoid)s, %(tid)s, %(size)s, %(data)s) "
+                "ON CONFLICT DO NOTHING",
+                {"zoid": zoid, "tid": tid, "size": len(data), "data": data},
+            )
+        conn.commit()
+
+    def _insert_wrapper(self, conn, wrapper_oid, blob_oid, content_type=None, tid=1):
+        state = {
+            "_blob": {"@ref": [f"{blob_oid:016x}", "ZODB.blob.Blob"]},
+            "filename": f"file-{wrapper_oid}",
+        }
+        if content_type is not None:
+            state["contentType"] = content_type
+        insert_object(
+            conn,
+            wrapper_oid,
+            tid,
+            class_mod="plone.namedfile.file",
+            class_name="NamedBlobFile",
+            state=state,
+        )
+        self._insert_blob(conn, blob_oid, tid)
+
+    def _ref(self, wrapper_oid):
+        return {
+            "@ref": [
+                f"{wrapper_oid:016x}",
+                "plone.namedfile.file.NamedBlobFile",
+            ]
+        }
+
+    def _get_queue(self, conn):
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("SELECT * FROM text_extraction_queue ORDER BY id")
+            return cur.fetchall()
+
+    def _process_and_enqueue(self, conn, zoid, idx, state, monkeypatch, tid=1):
+        from plone.pgcatalog.pending import set_pending
+
+        insert_object(conn, zoid, tid)
+        monkeypatch.setattr(
+            "plone.pgcatalog.processor.TIKA_URL", "http://tika.invalid:9998"
+        )
+        set_pending(
+            zoid,
+            {
+                "path": f"/plone/test-{zoid}",
+                "idx": idx,
+                "searchable_text": "",
+            },
+        )
+        proc = CatalogStateProcessor()
+        proc.process(zoid, "myapp.types", "CustomBlobContainer", state)
+        with conn.cursor(row_factory=dict_row) as cur:
+            proc._enqueue_tika_jobs(cur)
+        conn.commit()
+        return self._get_queue(conn)
+
+    def test_secondary_extractable_blob_enqueued_when_primary_is_not(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """Non-extractable primary blob must not hide an extractable secondary."""
+        conn = pg_conn_with_queue
+        content_zoid, tid = 1000, 1
+        primary_wrapper, primary_blob = 1001, 1002
+        secondary_wrapper, secondary_blob = 1003, 1004
+        self._insert_wrapper(conn, primary_wrapper, primary_blob, "text/html", tid)
+        self._insert_wrapper(
+            conn, secondary_wrapper, secondary_blob, "application/pdf", tid
+        )
+        state = {
+            "primary_file": self._ref(primary_wrapper),
+            "attachment": self._ref(secondary_wrapper),
+        }
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer", "mime_type": "text/html"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert [
+            (row["zoid"], row["blob_zoid"], row["content_type"]) for row in rows
+        ] == [(content_zoid, secondary_blob, "application/pdf")]
+
+    def test_secondary_extractable_blob_enqueued_without_primary_blob(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """An object with no mime_type at all still enqueues its blob field."""
+        conn = pg_conn_with_queue
+        content_zoid, wrapper_oid, blob_oid, tid = 1010, 1011, 1012, 1
+        self._insert_wrapper(conn, wrapper_oid, blob_oid, "application/pdf", tid)
+        state = json.dumps({"attachment": self._ref(wrapper_oid)})
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert [
+            (row["zoid"], row["blob_zoid"], row["content_type"]) for row in rows
+        ] == [(content_zoid, blob_oid, "application/pdf")]
+
+    def test_multiple_extractable_blobs_use_their_own_content_types(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """Every extractable blob gets its own row with its own MIME type."""
+        conn = pg_conn_with_queue
+        content_zoid, tid = 1020, 1
+        wrapper_oid, wrapper_blob = 1021, 1022
+        inline_blob = 1024
+        self._insert_wrapper(conn, wrapper_oid, wrapper_blob, "application/pdf", tid)
+        self._insert_blob(conn, inline_blob, tid)
+        state = {
+            "document": self._ref(wrapper_oid),
+            "image": {
+                "@cls": ["plone.namedfile.file", "NamedBlobFile"],
+                "_blob": {"@ref": [f"{inline_blob:016x}", "ZODB.blob.Blob"]},
+                "contentType": "image/png",
+                "filename": "cover.png",
+            },
+        }
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer", "mime_type": "application/pdf"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert len(rows) == 2
+        assert {row["blob_zoid"]: row["content_type"] for row in rows} == {
+            wrapper_blob: "application/pdf",
+            inline_blob: "image/png",
+        }
+
+    def test_non_extractable_secondary_blob_skipped(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """An extractable primary blob does not drag a non-extractable secondary in."""
+        conn = pg_conn_with_queue
+        content_zoid, tid = 1030, 1
+        primary_wrapper, primary_blob = 1031, 1032
+        secondary_wrapper, secondary_blob = 1033, 1034
+        self._insert_wrapper(
+            conn, primary_wrapper, primary_blob, "application/pdf", tid
+        )
+        self._insert_wrapper(conn, secondary_wrapper, secondary_blob, "text/plain", tid)
+        state = {
+            "document": self._ref(primary_wrapper),
+            "notes": self._ref(secondary_wrapper),
+        }
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer", "mime_type": "application/pdf"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert [
+            (row["zoid"], row["blob_zoid"], row["content_type"]) for row in rows
+        ] == [(content_zoid, primary_blob, "application/pdf")]
+
+    def test_all_non_extractable_blobs_skipped(self, pg_conn_with_queue, monkeypatch):
+        """No queue row when every blob's own type is outside the allowlist."""
+        conn = pg_conn_with_queue
+        content_zoid, tid = 1040, 1
+        primary_wrapper, primary_blob = 1041, 1042
+        secondary_wrapper, secondary_blob = 1043, 1044
+        self._insert_wrapper(conn, primary_wrapper, primary_blob, "text/html", tid)
+        self._insert_wrapper(conn, secondary_wrapper, secondary_blob, "text/plain", tid)
+        state = {
+            "primary_file": self._ref(primary_wrapper),
+            "attachment": self._ref(secondary_wrapper),
+        }
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer", "mime_type": "text/html"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert rows == []
+
+    def test_non_extractable_inline_blob_skipped(self, pg_conn_with_queue, monkeypatch):
+        """An inline blob's own type wins over an extractable object mime_type."""
+        conn = pg_conn_with_queue
+        content_zoid, blob_oid, tid = 1080, 1081, 1
+        self._insert_blob(conn, blob_oid, tid)
+        state = {
+            "file": {
+                "_blob": {"@ref": [f"{blob_oid:016x}", "ZODB.blob.Blob"]},
+                "contentType": "text/plain",
+                "filename": "notes.txt",
+            }
+        }
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer", "mime_type": "application/pdf"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert rows == []
+
+    def test_primary_blob_without_wrapper_type_uses_object_mime_type(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """Existing primary-blob fallback is preserved when wrapper has no type."""
+        conn = pg_conn_with_queue
+        content_zoid, tid = 1050, 1
+        wrapper_oid, blob_oid = 1051, 1052
+        self._insert_wrapper(conn, wrapper_oid, blob_oid, None, tid)
+        state = {"file": self._ref(wrapper_oid)}
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "File", "mime_type": "application/pdf"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert [
+            (row["zoid"], row["blob_zoid"], row["content_type"]) for row in rows
+        ] == [(content_zoid, blob_oid, "application/pdf")]
+
+    def test_legacy_direct_blob_ref_uses_object_mime_type(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """Legacy compact direct blob refs keep working off idx.mime_type."""
+        conn = pg_conn_with_queue
+        content_zoid, blob_oid, tid = 1060, 1061, 1
+        self._insert_blob(conn, blob_oid, tid)
+        state = {"file": {"_blob": {"@ref": f"{blob_oid:016x}"}}}
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "File", "mime_type": "application/pdf"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert [
+            (row["zoid"], row["blob_zoid"], row["content_type"]) for row in rows
+        ] == [(content_zoid, blob_oid, "application/pdf")]
+
+    def test_duplicate_refs_enqueue_one_row_per_blob(
+        self, pg_conn_with_queue, monkeypatch
+    ):
+        """Repeated refs and shared blobs produce a single queue row."""
+        conn = pg_conn_with_queue
+        content_zoid, tid = 1070, 1
+        first_wrapper, second_wrapper, blob_oid = 1071, 1073, 1072
+        self._insert_wrapper(conn, first_wrapper, blob_oid, "application/pdf", tid)
+        # Second wrapper shares the same inner Blob OID.
+        insert_object(
+            conn,
+            second_wrapper,
+            tid,
+            class_mod="plone.namedfile.file",
+            class_name="NamedBlobFile",
+            state={
+                "_blob": {"@ref": [f"{blob_oid:016x}", "ZODB.blob.Blob"]},
+                "contentType": "application/pdf",
+                "filename": "shared.pdf",
+            },
+        )
+        state = {
+            "first": self._ref(first_wrapper),
+            "duplicate": self._ref(first_wrapper),
+            "second": self._ref(second_wrapper),
+        }
+
+        rows = self._process_and_enqueue(
+            conn,
+            content_zoid,
+            {"portal_type": "CustomBlobContainer", "mime_type": "application/pdf"},
+            state,
+            monkeypatch,
+            tid,
+        )
+
+        assert [
+            (row["zoid"], row["blob_zoid"], row["content_type"]) for row in rows
+        ] == [(content_zoid, blob_oid, "application/pdf")]
+
+
 class TestQueueSchema:
     """Test the queue table schema."""
 

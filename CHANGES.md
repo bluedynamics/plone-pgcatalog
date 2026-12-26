@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- Objects whose searchable blob lives in a secondary field, or which have no
+  primary blob, were not sent to Tika when the object-level primary
+  `mime_type` was missing or not in `PGCATALOG_TIKA_CONTENT_TYPES`. The Tika
+  enqueue now gates each blob by its own content type (the `contentType` of
+  its `NamedBlobFile`/`NamedBlobImage` wrapper or inline value), queues every
+  extractable blob with that type, and keeps the object-level `mime_type` only
+  as a fallback for legacy direct blob references. Non-extractable blobs,
+  including secondary fields of an otherwise extractable object, are skipped,
+  and repeated references to one blob produce one queue row. #184
+
 - A path query with an invalid path now returns no results instead of
   raising `ValueError`. ZCatalog returns no results for such a path, and
   plone.restapi relies on that when `url_to_brain` falls back to a path

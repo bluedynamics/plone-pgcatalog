@@ -95,6 +95,151 @@ def _collect_ref_oids(state):
     return refs
 
 
+def _parse_ref_marker(obj):
+    """Return ``(zoid, class_name)`` for a persistent ref object, else None."""
+    if not isinstance(obj, dict):
+        return None
+    ref = obj.get("@ref")
+    if ref is None:
+        return None
+    if isinstance(ref, list):
+        hex_oid = ref[0] if ref else None
+        class_name = ref[1] if len(ref) > 1 and isinstance(ref[1], str) else None
+    else:
+        hex_oid, class_name = ref, None
+    if not isinstance(hex_oid, str) or len(hex_oid) != 16:
+        return None
+    try:
+        return int(hex_oid, 16), class_name
+    except ValueError:
+        return None
+
+
+def _inline_named_blob_type(obj):
+    """Content type of an inline NamedBlob* value object, else None."""
+    cls = obj.get("@cls")
+    parts = cls if isinstance(cls, list) else [cls]
+    if "_blob" not in obj and not any(
+        isinstance(part, str) and "NamedBlob" in part for part in parts
+    ):
+        return None
+    content_type = obj.get("contentType")
+    if isinstance(content_type, str) and content_type.strip():
+        return content_type
+    return None
+
+
+def _collect_ref_details(state):
+    """Extract @ref markers with their class name and inline content type.
+
+    Unlike :func:`_collect_ref_oids`, this keeps the metadata needed to
+    gate each blob by its own MIME type (#184).  A persistent NamedBlob*
+    wrapper ref carries only its class name here; its ``contentType`` lives
+    in the wrapper state, read during enqueue.  An inline NamedBlob* value
+    object (a dict with ``_blob`` and ``contentType``) carries its type
+    next to the blob ref, so it is attached here.
+
+    Returns a list of dicts with ``zoid``, ``class_name`` and
+    ``content_type`` (the latter None when unknown).
+    """
+    if isinstance(state, str):
+        try:
+            state = json.loads(state)
+        except (json.JSONDecodeError, TypeError):
+            return []
+    if not isinstance(state, (dict, list)):
+        return []
+
+    details = []
+
+    def _walk(obj, inline_type=None):
+        if isinstance(obj, dict):
+            parsed = _parse_ref_marker(obj)
+            if parsed is not None:
+                zoid, class_name = parsed
+                details.append(
+                    {
+                        "zoid": zoid,
+                        "class_name": class_name,
+                        "content_type": inline_type,
+                    }
+                )
+                return
+            own_type = _inline_named_blob_type(obj)
+            if own_type is not None:
+                inline_type = own_type
+            for value in obj.values():
+                _walk(value, inline_type)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item, inline_type)
+
+    _walk(state)
+    return details
+
+
+def _looks_like_blob_ref(class_name):
+    """Whether an @ref class name names a blob or NamedBlob* wrapper."""
+    return isinstance(class_name, str) and (
+        "NamedBlob" in class_name or "Blob" in class_name
+    )
+
+
+def _ref_is_extractable(detail, object_extractable):
+    """Cheap process()-time prefilter before wrapper states are fetched."""
+    own_type = detail["content_type"]
+    if own_type is not None:
+        return _should_extract(own_type)
+    if object_extractable:
+        return True
+    class_name = detail["class_name"]
+    # Without a class name a compact ref cannot be ruled out cheaply; the
+    # wrapper state or object-level fallback decides during enqueue.
+    return class_name is None or _looks_like_blob_ref(class_name)
+
+
+def _select_tika_refs(state, object_type):
+    """Blob refs worth resolving, with inline content types by ref OID.
+
+    The object-level ``mime_type`` remains a fallback for legacy direct
+    blob refs that carry no own type, but it no longer gates secondary
+    fields.  Refs that already carry a non-extractable inline type are
+    dropped; the rest are gated per blob once wrapper states are read.
+    """
+    object_extractable = _should_extract(object_type)
+    blob_refs = []
+    ref_content_types = {}
+    seen = set()
+    for detail in _collect_ref_details(state):
+        if not _ref_is_extractable(detail, object_extractable):
+            continue
+        zoid = detail["zoid"]
+        if zoid in seen:
+            if detail["content_type"] is not None:
+                ref_content_types.setdefault(zoid, detail["content_type"])
+            continue
+        seen.add(zoid)
+        blob_refs.append(zoid)
+        if detail["content_type"] is not None:
+            ref_content_types[zoid] = detail["content_type"]
+    return blob_refs, ref_content_types
+
+
+def _wrapper_content_type(state):
+    """The MIME type recorded on a NamedBlob* wrapper state, or None."""
+    if isinstance(state, str):
+        try:
+            state = json.loads(state)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    if not isinstance(state, dict):
+        return None
+    content_type = state.get("contentType")
+    if isinstance(content_type, str) and content_type.strip():
+        return content_type
+    return None
+
+
 # Annotation key set by catalog_object() on persistent objects.
 # The processor pops it from the JSON state before writing to PG.
 ANNOTATION_KEY = "_pgcatalog_pending"
@@ -253,22 +398,23 @@ class CatalogStateProcessor:
         # column below is computed from ``pending``, BM25 text included.
         pending = strip_nul(pending)
 
-        # Accumulate Tika extraction candidates.
-        # MIME type comes from the idx JSONB (mime_type catalog index),
-        # which is reliably extracted by the IndexRegistry (#90).
+        # Accumulate Tika extraction candidates.  The object-level
+        # mime_type from idx JSONB (#90) is only a fallback for legacy
+        # blob refs without their own type; secondary blob fields are
+        # gated per blob against each blob's own content type (#184).
         if TIKA_URL:
             idx_data = pending.get("idx")
             content_type = idx_data.get("mime_type") if idx_data else None
-            if _should_extract(content_type):
-                blob_refs = _collect_ref_oids(state)
-                if blob_refs:
-                    self._tika_candidates.append(
-                        {
-                            "zoid": zoid,
-                            "content_type": content_type,
-                            "blob_refs": blob_refs,
-                        }
-                    )
+            blob_refs, ref_content_types = _select_tika_refs(state, content_type)
+            if blob_refs:
+                candidate = {
+                    "zoid": zoid,
+                    "content_type": content_type,
+                    "blob_refs": blob_refs,
+                }
+                if ref_content_types:
+                    candidate["ref_content_types"] = ref_content_types
+                self._tika_candidates.append(candidate)
 
         # Normal catalog: extract registered extra idx columns
         idx = pending.get("idx")
@@ -401,11 +547,13 @@ class CatalogStateProcessor:
         Resolution is two-step:
         1. Look up all candidate refs in ``blob_state``.
         2. For refs with no blob row, fetch their ``object_state`` row
-           (the wrapper), extract inner ``@ref`` OIDs, look those up in
-           ``blob_state``.
+           (the wrapper), extract inner ``@ref`` OIDs and the wrapper's
+           own ``contentType``, look those OIDs up in ``blob_state``.
 
         The queue row stores the *inner* Blob OID as ``blob_zoid`` —
         the worker fetches blob data from ``blob_state`` using it.
+        Each blob is gated and queued with its own MIME type (#184);
+        the object-level ``content_type`` is only the legacy fallback.
         """
         candidates = self._tika_candidates
         self._tika_candidates = []
@@ -426,26 +574,34 @@ class CatalogStateProcessor:
         blob_rows = {row["zoid"]: row["tid"] for row in cursor.fetchall()}
 
         # Step 2: resolve wrapper refs via object_state second hop
-        wrapper_to_inner = self._resolve_wrapper_refs(
+        wrapper_to_inner, wrapper_types = self._resolve_wrapper_refs(
             cursor, all_refs - set(blob_rows), blob_rows
         )
 
         if not blob_rows:
             return
 
+        seen_blobs = set()
         for c in candidates:
-            self._enqueue_candidate(cursor, c, blob_rows, wrapper_to_inner)
+            self._enqueue_candidate(
+                cursor, c, blob_rows, wrapper_to_inner, wrapper_types, seen_blobs
+            )
 
     def _resolve_wrapper_refs(self, cursor, unresolved, blob_rows):
-        """Second hop: resolve wrapper OIDs to their inner Blob OIDs.
+        """Second hop: resolve wrapper OIDs to inner Blob OIDs and types.
 
         (Dexterity NamedBlobFile/Image: content -> wrapper -> blob.)
         Extends *blob_rows* with the inner Blob rows found and returns
-        the ``wrapper_oid -> list[inner_oid]`` mapping.
+        ``(wrapper_to_inner, wrapper_types)``: the mapping of
+        ``wrapper_oid -> list[inner_oid]`` and the wrapper's own
+        ``contentType`` per wrapper OID.  The content type comes from the
+        wrapper state so each blob can be gated and queued with its own
+        type (#184).
         """
         wrapper_to_inner = {}
+        wrapper_types = {}
         if not unresolved:
-            return wrapper_to_inner
+            return wrapper_to_inner, wrapper_types
 
         cursor.execute(
             "SELECT DISTINCT ON (zoid) zoid, state FROM object_state "
@@ -455,10 +611,11 @@ class CatalogStateProcessor:
         inner_refs = set()
         for row in cursor.fetchall():
             wrapper_oid, wrapper_state = row["zoid"], row["state"]
-            inner = _collect_ref_oids(wrapper_state)
+            inner = list(dict.fromkeys(_collect_ref_oids(wrapper_state)))
             if inner:
                 wrapper_to_inner[wrapper_oid] = inner
                 inner_refs.update(inner)
+            wrapper_types[wrapper_oid] = _wrapper_content_type(wrapper_state)
 
         if inner_refs:
             cursor.execute(
@@ -468,34 +625,66 @@ class CatalogStateProcessor:
             )
             for row in cursor.fetchall():
                 blob_rows[row["zoid"]] = row["tid"]
-        return wrapper_to_inner
+        return wrapper_to_inner, wrapper_types
 
-    def _enqueue_candidate(self, cursor, candidate, blob_rows, wrapper_to_inner):
-        """Insert queue rows for one content candidate's blob refs."""
+    def _enqueue_candidate(
+        self, cursor, candidate, blob_rows, wrapper_to_inner, wrapper_types, seen_blobs
+    ):
+        """Insert queue rows for one content candidate's blob refs.
+
+        Each blob's effective content type is its inline type, the
+        wrapper's own ``contentType``, or the legacy object-level
+        ``mime_type`` fallback, in that order.  Blobs whose effective
+        type is not in the allowlist are skipped (#184).
+        """
         content_zoid = candidate["zoid"]
-        content_type = candidate.get("content_type")
+        fallback_type = candidate.get("content_type")
+        ref_types = candidate.get("ref_content_types") or {}
         for ref_zoid in candidate["blob_refs"]:
             if ref_zoid in blob_rows:
                 # Direct hit: content ref is a Blob OID
-                self._insert_queue_row(
+                content_type = ref_types.get(ref_zoid) or fallback_type
+                self._enqueue_blob(
                     cursor,
                     content_zoid,
                     ref_zoid,
-                    blob_rows[ref_zoid],
+                    blob_rows,
                     content_type,
+                    seen_blobs,
                 )
             elif ref_zoid in wrapper_to_inner:
                 # Wrapper hit: content ref is a NamedBlob* wrapper;
                 # enqueue for each resolvable inner Blob OID.
+                content_type = (
+                    ref_types.get(ref_zoid)
+                    or wrapper_types.get(ref_zoid)
+                    or fallback_type
+                )
                 for inner_zoid in wrapper_to_inner[ref_zoid]:
                     if inner_zoid in blob_rows:
-                        self._insert_queue_row(
+                        self._enqueue_blob(
                             cursor,
                             content_zoid,
                             inner_zoid,
-                            blob_rows[inner_zoid],
+                            blob_rows,
                             content_type,
+                            seen_blobs,
                         )
+
+    def _enqueue_blob(
+        self, cursor, content_zoid, blob_zoid, blob_rows, content_type, seen_blobs
+    ):
+        """Gate one resolved blob by type and insert its queue row once."""
+        if blob_zoid in seen_blobs or not _should_extract(content_type):
+            return
+        seen_blobs.add(blob_zoid)
+        self._insert_queue_row(
+            cursor,
+            content_zoid,
+            blob_zoid,
+            blob_rows[blob_zoid],
+            content_type,
+        )
 
     def _insert_queue_row(self, cursor, zoid, blob_zoid, tid, content_type):
         # A full reindex rewrote searchable_text without the extracted text,
