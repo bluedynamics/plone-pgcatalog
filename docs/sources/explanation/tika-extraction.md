@@ -148,11 +148,13 @@ sequenceDiagram
     participant Tika as Apache Tika
 
     Plone->>Proc: process(zoid, state)
-    Note over Proc: Extract content_type<br/>from primary field
-    Proc->>Proc: Accumulate candidate<br/>if extractable type
+    Note over Proc: Collect blob refs and inline<br/>per-blob content types
+    Proc->>Proc: Accumulate candidate<br/>for each referenced blob
     Plone->>Proc: finalize(cursor)
     Proc->>PG: SELECT blob_state WHERE zoid IN (...)
     PG-->>Proc: rows with blob data
+    Proc->>PG: Resolve NamedBlob wrappers<br/>(state + contentType)
+    Proc->>Proc: Gate each blob by its own type
     Proc->>PG: INSERT INTO text_extraction_queue
     Note over PG: NOTIFY trigger fires
 
@@ -171,18 +173,29 @@ sequenceDiagram
 1. **catalog_object()** extracts index data including the `mime_type`
    catalog index (from the Plone `mime_type` FieldIndex).  The MIME
    type is stored in the `idx` JSONB as part of the pending annotation.
+   It describes the object's primary blob field, if any.
 
-2. **CatalogStateProcessor.process()** reads `idx["mime_type"]` from
-   the pending data and checks if `PGCATALOG_TIKA_URL` is set and the
-   MIME type is in the extractable set. If so, the zoid is added to
+2. **CatalogStateProcessor.process()** reads `idx["mime_type"]` as the
+   legacy fallback and collects the blob references from the object
+   state. An inline `NamedBlobFile`/`NamedBlobImage` value carries its
+   own `contentType`; a persistent wrapper's type is read from its state
+   during enqueue. Inline blobs whose own type is not extractable are
+   dropped immediately. If any candidate references remain and
+   `PGCATALOG_TIKA_URL` is set, the zoid is added to
    `self._tika_candidates`.
 
 3. **CatalogStateProcessor.finalize()** runs in the same PostgreSQL
    transaction as the ZODB commit.
-   It queries `blob_state` to find which
-   candidates actually have blobs, then inserts jobs into
-   `text_extraction_queue`.
-   An `ON CONFLICT DO NOTHING` clause makes
+   It queries `blob_state` to find which candidate refs are blobs, and
+   resolves wrapper refs through `object_state` to find their inner blob
+   and `contentType`. Each blob is then checked against
+   `PGCATALOG_TIKA_CONTENT_TYPES` using its own content type — or the
+   object-level `mime_type` fallback when the blob has no type of its
+   own — without consulting the primary field's type for secondary
+   blobs. Extractable blobs are inserted into `text_extraction_queue`
+   with their own content type; repeated references to one blob are
+   deduplicated.
+   An `ON CONFLICT` clause makes
    this idempotent.
 
 4.
