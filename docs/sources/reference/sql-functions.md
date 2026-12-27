@@ -103,7 +103,9 @@ notify_extraction_ready() -> trigger
 ```
 
 Trigger function that fires `pg_notify('text_extraction_ready', NEW.id::text)`
-on every INSERT into `text_extraction_queue`.
+when a row is inserted into `text_extraction_queue` or its `status` is
+updated, provided the row is pending and due (`NEW.status = 'pending'` and
+`NEW.not_before <= now()`).
 Attached via the
 `trg_notify_extraction` trigger.
 

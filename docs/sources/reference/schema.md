@@ -276,16 +276,24 @@ Reset `skipped` jobs only after you widen the allowlist, because the worker refu
 
 ### Queue Trigger
 
-A `NOTIFY` trigger fires on every INSERT, sending a
-`text_extraction_ready` notification with the job ID.
-This wakes the
-extraction worker instantly without polling.
+A `NOTIFY` trigger sends a `text_extraction_ready` notification with the
+job ID when a job is inserted, and when an `UPDATE` of `status` leaves it
+pending and due (`not_before <= now()`).
+This covers a full reindex, `requeue_lost_extractions()` and an operator's
+SQL reset of `failed` rows, and wakes the extraction worker instantly
+without polling.
+A transport deferral sets `pending` with a future `not_before` and does
+not notify; the worker's poll picks the job up when it is due.
 
 ```sql
 CREATE TRIGGER trg_notify_extraction
-    AFTER INSERT ON text_extraction_queue
-    FOR EACH ROW EXECUTE FUNCTION notify_extraction_ready();
+    AFTER INSERT OR UPDATE OF status ON text_extraction_queue
+    FOR EACH ROW
+    WHEN (NEW.status = 'pending' AND NEW.not_before <= now())
+    EXECUTE FUNCTION notify_extraction_ready();
 ```
+
+The trigger is dropped and recreated by the startup DDL.
 
 See {doc}`../explanation/tika-extraction` for the full architecture and
 {doc}`../how-to/enable-tika-extraction` for setup instructions.

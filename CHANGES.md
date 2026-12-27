@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- Re-queued Tika extraction jobs now wake the worker at once.
+  `trg_notify_extraction` fired on `INSERT` only, so a full reindex of a
+  file, `requeue_lost_extractions()` and an operator's SQL reset of
+  `failed` rows returned the job to `pending` without a
+  `text_extraction_ready` notification and it waited for the worker's
+  poll. The trigger now also fires on an `UPDATE OF status` when the row
+  is `pending` and due (`not_before <= now()`). A transport deferral
+  keeps its future `not_before`, stays silent, and is still picked up by
+  the poll. The trigger is dropped and recreated at startup. #260
+
 - A path query with an invalid path now returns no results instead of
   raising `ValueError`. ZCatalog returns no results for such a path, and
   plone.restapi relies on that when `url_to_brain` falls back to a path
