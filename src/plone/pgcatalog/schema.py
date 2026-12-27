@@ -481,10 +481,17 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- Notify on new jobs and when a row becomes pending and due: a full
+-- reindex, requeue_lost_extractions() and an operator reset re-pend jobs
+-- through an UPDATE of status.  A transport deferral also sets pending,
+-- but with a future not_before, so it stays silent and the worker's poll
+-- picks it up when due (#260).
 DROP TRIGGER IF EXISTS trg_notify_extraction ON text_extraction_queue;
 CREATE TRIGGER trg_notify_extraction
-    AFTER INSERT ON text_extraction_queue
-    FOR EACH ROW EXECUTE FUNCTION notify_extraction_ready();
+    AFTER INSERT OR UPDATE OF status ON text_extraction_queue
+    FOR EACH ROW
+    WHEN (NEW.status = 'pending' AND NEW.not_before <= now())
+    EXECUTE FUNCTION notify_extraction_ready();
 """
 
 # PL/pgSQL merge function template for tsvector-only backend.

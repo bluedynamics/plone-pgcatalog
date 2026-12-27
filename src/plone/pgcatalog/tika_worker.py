@@ -139,9 +139,10 @@ class TikaWorker:
         """Main loop: LISTEN for notifications, process jobs.
 
         The polling fallback is load-bearing and must not be "optimised"
-        away.  ``trg_notify_extraction`` fires ``AFTER INSERT`` only, so a
-        job deferred by :meth:`_defer` gets no notification when its
-        ``not_before`` passes; the poll is what picks it up.
+        away.  ``trg_notify_extraction`` sends no notification for a job
+        whose ``not_before`` is in the future, so a job deferred by
+        :meth:`_defer` gets no notification when its ``not_before``
+        passes; the poll is what picks it up.
         """
         with psycopg.connect(self.dsn, autocommit=True) as listen_conn:
             listen_conn.execute("LISTEN text_extraction_ready")

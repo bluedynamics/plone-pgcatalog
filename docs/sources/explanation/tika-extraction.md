@@ -256,16 +256,19 @@ Key design choices:
   `pending`, so the text is extracted again.
   The worker only finishes a job that is still in `processing`, so a
   reindex during extraction cannot leave the job `done` without its text.
-  Re-queued jobs are picked up by the worker's poll, since the NOTIFY
-  trigger fires on INSERT only.
+  Re-queued jobs wake the worker too: the NOTIFY trigger fires on an
+  INSERT and on an UPDATE of `status` that leaves a job `pending` and
+  due (`not_before <= now()`).
   [#247](https://github.com/bluedynamics/plone-pgcatalog/issues/247) plans
   to store the extracted text instead, so an edit no longer costs an
   extraction.
 - **Partial index on `(not_before, id) WHERE status = 'pending'`**: Makes
   dequeue queries fast regardless of how many completed jobs exist, and
   lets the dequeue skip jobs that are deferred until later.
-- **NOTIFY trigger**: Fires on every INSERT, waking the worker
-  instantly.
+- **NOTIFY trigger**: Fires on INSERT and on UPDATE OF status when the
+  row is pending and due (`not_before <= now()`), waking the worker
+  instantly. A deferral has a future `not_before` and stays silent; the
+  poll picks it up when due.
 - **attempts/max_attempts**: Built-in retry with configurable limit
   (default: 3) for failures that concern the document itself.
   Failed jobs stay visible for debugging.

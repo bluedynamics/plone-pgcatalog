@@ -187,7 +187,7 @@ pgcatalog-tika-worker
 The standalone worker:
 
 - Connects directly to PostgreSQL (no Zope dependency)
-- Uses `LISTEN`/`NOTIFY` for instant wakeup on new jobs
+- Uses `LISTEN`/`NOTIFY` for instant wakeup on new and re-queued jobs
 - Falls back to polling every `TIKA_WORKER_POLL_INTERVAL` seconds (default: 5)
 - Waits up to `TIKA_WORKER_HTTP_TIMEOUT` seconds for each Tika response
   (default: 120; raise it for OCR of large scanned PDFs)

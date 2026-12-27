@@ -6,6 +6,7 @@ from plone.pgcatalog.processor import _should_extract
 from plone.pgcatalog.processor import CatalogStateProcessor
 from plone.pgcatalog.processor import TIKA_URL
 from plone.pgcatalog.schema import TEXT_EXTRACTION_QUEUE
+from plone.pgcatalog.tika_worker import TikaWorker
 from psycopg.rows import dict_row
 from tests.conftest import DSN
 from tests.conftest import insert_object
@@ -742,3 +743,107 @@ class TestQueueSchema:
             )
             row = cur.fetchone()
             assert row is not None
+
+
+class TestQueueNotifications:
+    """The NOTIFY trigger wakes the worker for new and re-queued jobs (#260)."""
+
+    def _listen(self):
+        listener = psycopg.connect(DSN, autocommit=True)
+        listener.execute("LISTEN text_extraction_ready")
+        return listener
+
+    def _drain(self, listener, timeout=0.3, stop_after=None):
+        return [
+            (note.channel, note.payload)
+            for note in listener.notifies(timeout=timeout, stop_after=stop_after)
+        ]
+
+    def test_insert_notifies(self, pg_conn_with_queue):
+        conn = pg_conn_with_queue
+        with self._listen() as listener:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    "INSERT INTO text_extraction_queue (zoid, blob_zoid, tid) "
+                    "VALUES (1, 10, 1) RETURNING id"
+                )
+                job_id = cur.fetchone()["id"]
+            conn.commit()
+            notes = self._drain(listener, timeout=2, stop_after=1)
+
+        assert notes == [("text_extraction_ready", str(job_id))]
+
+    def test_upsert_repend_notifies(self, pg_conn_with_queue):
+        """A full reindex re-pends a finished job through the upsert."""
+        conn = pg_conn_with_queue
+        proc = CatalogStateProcessor()
+        with conn.cursor(row_factory=dict_row) as cur:
+            proc._insert_queue_row(
+                cur, zoid=42, blob_zoid=43, tid=7, content_type="application/pdf"
+            )
+            cur.execute(
+                "UPDATE text_extraction_queue SET status = 'done', attempts = 3, "
+                "not_before = now() + interval '1 hour'"
+            )
+            cur.execute("SELECT id FROM text_extraction_queue")
+            job_id = cur.fetchone()["id"]
+        conn.commit()
+
+        with self._listen() as listener:
+            with conn.cursor(row_factory=dict_row) as cur:
+                proc._insert_queue_row(
+                    cur, zoid=42, blob_zoid=43, tid=7, content_type="application/pdf"
+                )
+            conn.commit()
+            notes = self._drain(listener, timeout=2, stop_after=1)
+
+        assert notes == [("text_extraction_ready", str(job_id))]
+
+    def test_sql_reset_of_failed_row_notifies(self, pg_conn_with_queue):
+        """The operator SQL reset from the how-to wakes the worker."""
+        conn = pg_conn_with_queue
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "INSERT INTO text_extraction_queue "
+                "  (zoid, blob_zoid, tid, status, attempts, error) "
+                "VALUES (1, 10, 1, 'failed', 3, 'boom') RETURNING id"
+            )
+            job_id = cur.fetchone()["id"]
+        conn.commit()
+
+        with self._listen() as listener:
+            conn.execute(
+                "UPDATE text_extraction_queue "
+                "   SET status = 'pending', attempts = 0, error = NULL "
+                " WHERE status = 'failed'"
+            )
+            conn.commit()
+            notes = self._drain(listener, timeout=2, stop_after=1)
+
+        assert notes == [("text_extraction_ready", str(job_id))]
+
+    def test_deferral_with_future_not_before_does_not_notify(self, pg_conn_with_queue):
+        """A transport deferral stays poll-driven until not_before passes."""
+        conn = pg_conn_with_queue
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                "INSERT INTO text_extraction_queue "
+                "  (zoid, blob_zoid, tid, status, attempts) "
+                "VALUES (1, 10, 1, 'processing', 1) RETURNING id"
+            )
+            job_id = cur.fetchone()["id"]
+        conn.commit()
+
+        with self._listen() as listener:
+            worker = TikaWorker(dsn=DSN, tika_url="http://tika:9998")
+            worker._defer(conn, job_id, 30, "deferred: connection refused")
+            notes = self._drain(listener)
+            row = conn.execute(
+                "SELECT status, not_before > now() AS future "
+                "FROM text_extraction_queue WHERE id = %s",
+                (job_id,),
+            ).fetchone()
+
+        assert notes == []
+        assert row["status"] == "pending"
+        assert row["future"] is True
