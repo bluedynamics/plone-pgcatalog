@@ -102,14 +102,15 @@ VectorChord-BM25 extensions are detected at startup.
 
 | Index Name | Type | Expression | Purpose |
 |---|---|---|---|
-| `idx_os_cat_title_tsv` | GIN | `to_tsvector('simple', COALESCE(idx->>'Title', ''))` | Title word-level matching |
-| `idx_os_cat_description_tsv` | GIN | `to_tsvector('simple', COALESCE(idx->>'Description', ''))` | Description word-level matching |
+| `idx_os_cat_title_tsv` | GIN | `to_tsvector('simple', pgcatalog_normalize_search_text(COALESCE(idx->>'Title', '')))` | Title word-level matching |
+| `idx_os_cat_description_tsv` | GIN | `to_tsvector('simple', pgcatalog_normalize_search_text(COALESCE(idx->>'Description', '')))` | Description word-level matching |
 
 Additional GIN expression indexes are autocreated at startup for any
 addon `ZCTextIndex` fields discovered in `portal_catalog`.
 These follow
 the naming pattern `idx_os_cat_{key}_tsv` and use the `'simple'`
-regconfig for word-level matching.
+regconfig for word-level matching, with the same
+`pgcatalog_normalize_search_text()` call as Title and Description.
 
 Custom catalog indexes (FieldIndex, DateIndex, BooleanIndex, UUIDIndex,
 DateRecurringIndex) also get btree expression indexes automatically at
@@ -294,7 +295,8 @@ See {doc}`../explanation/tika-extraction` for the full architecture and
 
 See {doc}`sql-functions` for the full reference of
 `pgcatalog_to_timestamptz()`, `pgcatalog_lang_to_regconfig()`,
-`pgcatalog_merge_extracted_text()`, and rrule functions.
+`pgcatalog_normalize_search_text()`, `pgcatalog_merge_extracted_text()`,
+and rrule functions.
 
 ## rrule_plpgsql schema
 

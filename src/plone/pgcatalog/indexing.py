@@ -21,10 +21,13 @@ _SENTINEL = object()
 # {idx_expr} is the SQL expression yielding the idx JSONB value.
 _WEIGHTED_TSVECTOR = (
     "setweight(to_tsvector('simple'::regconfig, "
-    "COALESCE({idx_expr}->>'Title', '')), 'A') || "
+    "pgcatalog_normalize_search_text("
+    "COALESCE({idx_expr}->>'Title', ''))), 'A') || "
     "setweight(to_tsvector('simple'::regconfig, "
-    "COALESCE({idx_expr}->>'Description', '')), 'B') || "
-    "setweight(to_tsvector({lang_expr}::regconfig, {text_expr}), 'D')"
+    "pgcatalog_normalize_search_text("
+    "COALESCE({idx_expr}->>'Description', ''))), 'B') || "
+    "setweight(to_tsvector({lang_expr}::regconfig, "
+    "pgcatalog_normalize_search_text({text_expr})), 'D')"
 )
 
 

@@ -5,11 +5,14 @@ from plone.pgcatalog.columns import IndexType
 from plone.pgcatalog.processor import CatalogStateProcessor
 from plone.pgcatalog.startup import _ctype_is_c
 from plone.pgcatalog.startup import _defer_index_actions
+from plone.pgcatalog.startup import _ensure_text_indexes
 from plone.pgcatalog.startup import _index_set_version
 from plone.pgcatalog.startup import _make_analyze_object_state_action
 from plone.pgcatalog.startup import _make_autovacuum_settings_action
+from plone.pgcatalog.startup import _make_ensure_text_indexes_action
 from plone.pgcatalog.startup import _schema_sql_version
 from plone.pgcatalog.startup import _text_index_targets
+from plone.pgcatalog.startup import _text_index_version
 from plone.pgcatalog.startup import check_lc_ctype
 from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Json
@@ -198,6 +201,19 @@ class TestVersionTaggedDeferral:
             del registry._indexes["GateExtraText"]
         assert before != after
 
+    def test_text_version_tracks_index_expression(self, monkeypatch):
+        from plone.pgcatalog import startup
+
+        before = _text_index_version()
+        monkeypatch.setattr(startup, "_TEXT_INDEX_EXPRESSION_VERSION", "999")
+        assert _text_index_version() != before
+
+    def test_deferred_text_action_uses_text_version(self):
+        storage = _RecordingStorage()
+        _defer_index_actions(storage, CatalogStateProcessor())
+        versions = dict(storage.calls)
+        assert versions["ensure_text_indexes"] == _text_index_version()
+
     def test_legacy_storage_without_version_kwarg_still_works(self):
         storage = _LegacyRecordingStorage()
         _defer_index_actions(storage, CatalogStateProcessor())
@@ -217,6 +233,79 @@ class TestVersionTaggedDeferral:
         assert _index_set_version([]).startswith("sha256:")
         expected_empty = "sha256:" + hashlib.sha256(b"").hexdigest()
         assert _index_set_version([]) == expected_empty
+
+
+def _create_old_text_index(conn, idx_key):
+    """Create the pre-#308 expression index for *idx_key*."""
+    idx_name = f"idx_os_cat_{idx_key.lower()}_tsv"
+    with conn.cursor() as cur:
+        cur.execute(f"DROP INDEX IF EXISTS {idx_name}")
+        cur.execute(
+            f"CREATE INDEX {idx_name} ON object_state USING gin "
+            f"(to_tsvector('simple'::regconfig, "
+            f"COALESCE(idx->>'{idx_key}', ''))) WHERE idx IS NOT NULL"
+        )
+    conn.commit()
+    return idx_name
+
+
+def _index_def(conn, idx_name):
+    with conn.cursor() as cur:
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = %s", (idx_name,))
+        row = cur.fetchone()
+    return row["indexdef"] if row else None
+
+
+class TestEnsureTextIndexes:
+    """Dynamic TEXT GIN indexes adopt the slash-normalized expression (#308)."""
+
+    def test_action_replaces_old_expression_index(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        key = "gate_slash_text"
+        registry = get_registry()
+        registry.register(key, IndexType.TEXT, key)
+        try:
+            idx_name = _create_old_text_index(conn, key)
+            assert "pgcatalog_normalize_search_text" not in _index_def(conn, idx_name)
+
+            _make_ensure_text_indexes_action()(DSN)
+
+            assert "pgcatalog_normalize_search_text" in _index_def(conn, idx_name)
+        finally:
+            registry._indexes.pop(key, None)
+
+    def test_action_creates_index_with_current_expression(self, pg_conn_with_catalog):
+        conn = pg_conn_with_catalog
+        key = "gate_new_text"
+        registry = get_registry()
+        registry.register(key, IndexType.TEXT, key)
+        try:
+            idx_name = f"idx_os_cat_{key.lower()}_tsv"
+            assert _index_def(conn, idx_name) is None
+
+            _make_ensure_text_indexes_action()(DSN)
+
+            assert "pgcatalog_normalize_search_text" in _index_def(conn, idx_name)
+        finally:
+            registry._indexes.pop(key, None)
+
+    def test_legacy_ensure_text_indexes_replaces_old_expression(
+        self, pg_conn_with_catalog
+    ):
+        from types import SimpleNamespace
+
+        conn = pg_conn_with_catalog
+        key = "gate_legacy_text"
+        registry = get_registry()
+        registry.register(key, IndexType.TEXT, key)
+        try:
+            idx_name = _create_old_text_index(conn, key)
+            _ensure_text_indexes(SimpleNamespace(_dsn=DSN))
+            indexdef = _index_def(conn, idx_name)
+            assert indexdef is not None
+            assert "pgcatalog_normalize_search_text" in indexdef
+        finally:
+            registry._indexes.pop(key, None)
 
 
 @pytest.fixture

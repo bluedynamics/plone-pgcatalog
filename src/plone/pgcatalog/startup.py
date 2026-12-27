@@ -241,6 +241,13 @@ def _field_index_targets():
     ]
 
 
+# Version of the expression used by the dynamic TEXT GIN indexes.  Bump when
+# the expression in _text_index_expression() changes, so existing installs
+# rebuild their indexes even when the IndexRegistry itself is unchanged.
+# v2: slash normalization (#308).
+_TEXT_INDEX_EXPRESSION_VERSION = "2"
+
+
 def _index_set_version(targets):
     """Return a stable ``sha256:`` version for a set of index targets.
 
@@ -250,6 +257,57 @@ def _index_set_version(targets):
     """
     payload = "\n".join(sorted("|".join(str(part) for part in t) for t in targets))
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _text_index_version():
+    """Version tag for the deferred TEXT index action.
+
+    Combines the live registry targets with
+    ``_TEXT_INDEX_EXPRESSION_VERSION``: a change to the index expression
+    must re-run the action as well (#308).
+    """
+    return _index_set_version(
+        [*_text_index_targets(), ("__expression__", _TEXT_INDEX_EXPRESSION_VERSION)]
+    )
+
+
+def _text_index_name(idx_key):
+    """Name of the GIN expression index for a TEXT field."""
+    return f"idx_os_cat_{idx_key.lower()}_tsv"
+
+
+def _text_index_expression(idx_key):
+    """SQL expression of the GIN index for a TEXT field.
+
+    The query builder uses the same expression in :mod:`query`; both sides
+    normalize words joined by a slash (#308).
+    """
+    from psycopg import sql as pgsql
+
+    return pgsql.SQL(
+        "to_tsvector('simple'::regconfig, "
+        "pgcatalog_normalize_search_text(COALESCE(idx->>{idx_key}, '')))"
+    ).format(idx_key=pgsql.Literal(idx_key))
+
+
+def _drop_stale_text_index(conn, idx_name):
+    """Drop *idx_name* when it was built without the slash normalizer.
+
+    ``CREATE INDEX IF NOT EXISTS`` keeps an index with an older expression
+    under the same name, which the changed query expression would no longer
+    use.  Existing current indexes stay untouched (#308).
+    """
+    from psycopg import sql as pgsql
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_get_indexdef(to_regclass(%s))", (idx_name,))
+        row = cur.fetchone()
+    if not row or not row[0] or "pgcatalog_normalize_search_text" in row[0]:
+        return
+    conn.execute(
+        pgsql.SQL("DROP INDEX IF EXISTS {}").format(pgsql.Identifier(idx_name))
+    )
+    log.info("Replacing text index %s with the slash-normalized expression", idx_name)
 
 
 def _schema_sql_version(processor):
@@ -303,7 +361,7 @@ def _defer_index_actions(storage, processor):
     _defer(
         _make_ensure_text_indexes_action(),
         "ensure_text_indexes",
-        _index_set_version(_text_index_targets()),
+        _text_index_version(),
     )
     _defer(
         _make_ensure_field_indexes_action(),
@@ -341,16 +399,15 @@ def _make_ensure_text_indexes_action():
                 conn.execute("SET lock_timeout = '30s'")
                 for name, idx_key in text_indexes:
                     validate_identifier(idx_key)
-                    idx_name = f"idx_os_cat_{idx_key.lower()}_tsv"
+                    idx_name = _text_index_name(idx_key)
+                    _drop_stale_text_index(conn, idx_name)
                     stmt = pgsql.SQL(
                         "CREATE INDEX IF NOT EXISTS {idx_name} "
-                        "ON object_state USING gin ("
-                        "to_tsvector('simple'::regconfig, "
-                        "COALESCE(idx->>{idx_key}, ''))) "
+                        "ON object_state USING gin ({expr}) "
                         "WHERE idx IS NOT NULL"
                     ).format(
                         idx_name=pgsql.Identifier(idx_name),
-                        idx_key=pgsql.Literal(idx_key),
+                        expr=_text_index_expression(idx_key),
                     )
                     conn.execute(stmt)
                     log.info("Ensured GIN text index %s for %s", idx_name, name)
@@ -521,9 +578,10 @@ def _ensure_text_indexes(storage):  # pragma: no cover
     """Create GIN expression indexes for dynamically discovered TEXT indexes.
 
     For each TEXT-type index with idx_key != None (not SearchableText),
-    creates a GIN expression index on to_tsvector('simple', idx->>'{key}')
-    if it doesn't already exist.  Uses an autocommit connection to avoid
-    REPEATABLE READ lock conflicts.
+    creates a GIN expression index on to_tsvector('simple',
+    pgcatalog_normalize_search_text(COALESCE(idx->>'{key}', ''))) if it
+    doesn't already exist, replacing an index with an older expression.
+    Uses an autocommit connection to avoid REPEATABLE READ lock conflicts.
     """
     registry = get_registry()
     text_indexes = [
@@ -545,16 +603,15 @@ def _ensure_text_indexes(storage):  # pragma: no cover
             conn.execute("SET lock_timeout = '5s'")
             for name, idx_key in text_indexes:
                 validate_identifier(idx_key)
-                idx_name = f"idx_os_cat_{idx_key.lower()}_tsv"
+                idx_name = _text_index_name(idx_key)
+                _drop_stale_text_index(conn, idx_name)
                 stmt = pgsql.SQL(
                     "CREATE INDEX IF NOT EXISTS {idx_name} "
-                    "ON object_state USING gin ("
-                    "to_tsvector('simple'::regconfig, "
-                    "COALESCE(idx->>{idx_key}, ''))) "
+                    "ON object_state USING gin ({expr}) "
                     "WHERE idx IS NOT NULL"
                 ).format(
                     idx_name=pgsql.Identifier(idx_name),
-                    idx_key=pgsql.Literal(idx_key),
+                    expr=_text_index_expression(idx_key),
                 )
                 conn.execute(stmt)
                 log.info("Ensured GIN text index %s for %s", idx_name, name)

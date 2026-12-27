@@ -117,7 +117,7 @@ ORDER BY subject;
 - Expression B-tree indexes exist for common fields (`modified`, `created`, `portal_type`, `sortable_title`, `review_state`, `uid`).
 - Prefer `idx @> '{"key:" "value"}'::jsonb` over `idx->>'key' = 'value'` (the former uses the GIN index).
 - Path queries use expression B-tree indexes on `idx->>'path'` and `idx->>'path_parent'`.
-- For text fields, `to_tsvector('simple', idx->>'Title') @@ plainto_tsquery('simple', 'term')` uses the GIN expression index.
+- For text fields, `to_tsvector('simple', pgcatalog_normalize_search_text(COALESCE(idx->>'Title', ''))) @@ plainto_tsquery('simple', pgcatalog_normalize_search_text('term'))` uses the GIN expression index and matches words joined by a slash.
 
 ## Important: read-only
 
