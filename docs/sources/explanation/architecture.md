@@ -310,7 +310,7 @@ DateRecurringIndex and DateRangeInRangeIndex instances are autodiscovered and
 5.
 For each TEXT-type index with a JSONB key (for example, Title, Description, addon
    ZCTextIndex fields), `_ensure_text_indexes()` creates GIN expression indexes
-   using `to_tsvector('simple', idx->>'{key}')`.
+   using `to_tsvector('simple', pgcatalog_normalize_search_text(COALESCE(idx->>'{key}', '')))`.
 
 The registry is a module-level singleton.
 Once populated, it is used by both the

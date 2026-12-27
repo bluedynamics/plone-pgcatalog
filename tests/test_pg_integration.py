@@ -1039,6 +1039,43 @@ class TestFullTextSearchWeighted(_PGLayerTest):
         # partial-doc should NOT match (has "Python" but not "Development")
         assert not any(p.endswith("/partial-doc") for p in paths)
 
+    def test_slash_joined_words_found_by_parts(self, pg_functional):
+        """Words joined by a slash are searchable by their parts (#308)."""
+        from plone.app.textfield.value import RichTextValue
+
+        portal = pg_functional["portal"]
+        setRoles(portal, TEST_USER_ID, ["Manager"])
+        catalog = portal["portal_catalog"]
+
+        portal.invokeFactory(
+            "Document",
+            "slash-doc",
+            title="Reisepass/Personalausweis",
+            description="Bozen/Bolzano",
+        )
+        doc = portal["slash-doc"]
+        doc.text = RichTextValue(
+            "<p>Reisepass/Personalausweis mitbringen</p>",
+            "text/html",
+            "text/plain",
+        )
+        doc.reindexObject()
+        transaction.commit()
+
+        for query in (
+            {"SearchableText": "Personalausweis"},
+            {"SearchableText": "Bolzano"},
+            {"SearchableText": "Reisepass/Personalausweis"},
+            {"SearchableText": "mitbringen"},
+            {"Title": "Personalausweis"},
+            {"Title": "Reisepass/Personalausweis"},
+            {"Description": "Bolzano"},
+            {"Description": "Bozen/Bolzano"},
+        ):
+            results = catalog.unrestrictedSearchResults(**query)
+            paths = [b.getPath() for b in results]
+            assert any(p.endswith("/slash-doc") for p in paths), query
+
 
 # ---------------------------------------------------------------------------
 # Path queries via searchResults

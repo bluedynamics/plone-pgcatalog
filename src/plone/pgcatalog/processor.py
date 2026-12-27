@@ -24,6 +24,7 @@ from plone.pgcatalog.schema import CATALOG_COLUMNS
 from plone.pgcatalog.schema import CATALOG_FUNCTIONS
 from plone.pgcatalog.schema import CATALOG_INDEXES
 from plone.pgcatalog.schema import CATALOG_LANG_FUNCTION
+from plone.pgcatalog.schema import CATALOG_SEARCH_TEXT_FUNCTION
 from plone.pgcatalog.schema import RRULE_FUNCTIONS
 from plone.pgcatalog.schema import SLOW_QUERY_TABLE
 from plone.pgcatalog.schema import TEXT_EXTRACTION_QUEUE
@@ -186,6 +187,7 @@ class CatalogStateProcessor:
             CATALOG_COLUMNS
             + CATALOG_FUNCTIONS
             + CATALOG_LANG_FUNCTION
+            + CATALOG_SEARCH_TEXT_FUNCTION
             + CATALOG_INDEXES
             + RRULE_FUNCTIONS
             + backend.get_schema_sql()

@@ -77,11 +77,13 @@ by combining three sources:
 The tsvector expression uses `setweight()` to assign different weights:
 
 ```sql
-setweight(to_tsvector('simple', COALESCE(idx->>'Title', '')), 'A') ||
-setweight(to_tsvector('simple', COALESCE(idx->>'Description', '')), 'B') ||
+setweight(to_tsvector('simple', pgcatalog_normalize_search_text(
+    COALESCE(idx->>'Title', ''))), 'A') ||
+setweight(to_tsvector('simple', pgcatalog_normalize_search_text(
+    COALESCE(idx->>'Description', ''))), 'B') ||
 setweight(to_tsvector(
     pgcatalog_lang_to_regconfig(idx->>'Language')::regconfig,
-    searchable_text
+    pgcatalog_normalize_search_text(searchable_text)
 ), 'D')
 ```
 
@@ -90,6 +92,24 @@ word forms are preserved.
 The body text uses the object's language for stemming --
 a German document's body is stemmed with the German stemmer, while its title
 retains exact words.
+
+All three sources pass through `pgcatalog_normalize_search_text()` first.
+PostgreSQL's text search parser classifies `word/word` as one `file` token and
+stores it as a single lexeme, so a search for `Reisepass` or `Personalausweis`
+would miss `Reisepass/Personalausweis`.
+The function replaces a slash between two word characters with a space, so
+each word becomes its own lexeme and is stemmed normally.
+A leading slash (`/usr`) and a slash with spaces around it stay unchanged.
+A URL is split at its path separators while the host name stays a token.
+
+The same function is used at query time and for the Title/Description GIN
+expression indexes below, so a query typed as `Reisepass/Personalausweis`
+still matches.
+Title and Description are computed from `idx` when queried, so their indexes
+only need rebuilding once at startup.
+Body and Tika-extracted text are stored in `searchable_text`: rows cataloged
+before this change keep the joined lexeme there until they are reindexed.
+Run `clearFindAndRebuild()` or `refreshCatalog()` once after upgrading.
 
 **Querying:** When `SearchableText` appears in the query dict without an explicit
 `sort_on`, plone.pgcatalog automatically ranks results by relevance using
@@ -169,7 +189,8 @@ is used when Plone searches specifically for Title or Description content (for e
 
 ```sql
 CREATE INDEX idx_os_cat_title_tsv ON object_state
-USING gin (to_tsvector('simple'::regconfig, COALESCE(idx->>'Title', '')))
+USING gin (to_tsvector('simple'::regconfig,
+    pgcatalog_normalize_search_text(COALESCE(idx->>'Title', ''))))
 WHERE idx IS NOT NULL;
 ```
 
@@ -184,8 +205,10 @@ when broader matching is desired.
 **Querying:** For a single word, the query builder generates:
 
 ```sql
-to_tsvector('simple'::regconfig, COALESCE(idx->>'Title', ''))
-    @@ plainto_tsquery('simple'::regconfig, %(search_text)s)
+to_tsvector('simple'::regconfig,
+    pgcatalog_normalize_search_text(COALESCE(idx->>'Title', '')))
+    @@ plainto_tsquery('simple'::regconfig,
+        pgcatalog_normalize_search_text(%(search_text)s))
 ```
 
 This expression matches the GIN expression index, so PostgreSQL uses an index scan.
@@ -207,7 +230,7 @@ discovered field using the `simple` configuration, following the same pattern as
 Title and Description.
 
 **Querying:** The query builder handles addon text indexes identically to Title and Description.
-It generates a `to_tsvector('simple', idx->>'{key}') @@ query` clause that matches the GIN expression index.
+It generates a `to_tsvector('simple', pgcatalog_normalize_search_text(COALESCE(idx->>'{key}', ''))) @@ query` clause that matches the GIN expression index.
 
 ## Language support
 
@@ -343,6 +366,9 @@ Operators match in any case.
 To search for the word "and" itself, quote it as `"and"`, as `munge_search_term()` does.
 A single word goes through `plainto_tsquery()`.
 PostgreSQL splits a word with punctuation, such as `foo-bar`, into its parts.
+A slash between two word characters is first replaced by a space by
+`pgcatalog_normalize_search_text()`, as at index time, so a query typed as
+`Reisepass/Personalausweis` finds documents containing both words.
 A token without a letter or a digit is ignored.
 Examples are a bare `*` and the quoted `"("` that `munge_search_term()` produces for a parenthesis.
 

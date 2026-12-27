@@ -116,6 +116,45 @@ class TestSchemaInstallation:
             assert cur.fetchone() is None
         assert "idx_os_cat_events_upcoming" not in EXPECTED_INDEXES
 
+    def test_text_tsv_indexes_use_slash_normalizer(self, pg_conn_with_catalog):
+        """Title/Description GIN indexes normalize word/word (#308)."""
+        conn = pg_conn_with_catalog
+        names = ["idx_os_cat_title_tsv", "idx_os_cat_description_tsv"]
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT indexname, indexdef FROM pg_indexes "
+                "WHERE tablename = 'object_state' AND indexname = ANY(%(names)s)",
+                {"names": names},
+            )
+            defs = {row["indexname"]: row["indexdef"] for row in cur.fetchall()}
+        for name in names:
+            assert name in defs
+            assert "pgcatalog_normalize_search_text" in defs[name]
+            assert "COALESCE" in defs[name]
+
+    def test_old_text_tsv_index_expression_self_heals(self, pg_conn_with_catalog):
+        """An index with the pre-#308 expression is replaced on install."""
+        conn = pg_conn_with_catalog
+        with conn.cursor() as cur:
+            cur.execute("DROP INDEX IF EXISTS idx_os_cat_title_tsv")
+            cur.execute(
+                "CREATE INDEX idx_os_cat_title_tsv ON object_state "
+                "USING gin (to_tsvector('simple'::regconfig, "
+                "COALESCE(idx->>'Title', ''))) WHERE idx IS NOT NULL"
+            )
+        conn.commit()
+
+        install_catalog_schema(conn)
+        conn.commit()
+
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT indexdef FROM pg_indexes "
+                "WHERE indexname = 'idx_os_cat_title_tsv'"
+            )
+            indexdef = cur.fetchone()["indexdef"]
+        assert "pgcatalog_normalize_search_text" in indexdef
+
     def test_idempotent(self, pg_conn_with_catalog):
         """Running install_catalog_schema twice does not error."""
         # Already installed by the fixture — run again

@@ -4,6 +4,24 @@
 
 ### Fixed
 
+- Content with words joined by a slash, such as
+  `Reisepass/Personalausweis`, `Bozen/Bolzano` or `und/oder`, was not
+  found by a search for one of the words. ZCatalog found it.
+  PostgreSQL's text search parser classifies `word/word` as a single
+  `file` token and stored it as one lexeme. The new SQL function
+  `pgcatalog_normalize_search_text()` replaces a slash between two word
+  characters with a space before the parser sees the text. Indexing
+  (`Title`, `Description`, body and Tika-extracted text) and querying
+  (all text queries and the `Title`/`Description` GIN expression
+  indexes) use it, so a query typed as `Reisepass/Personalausweis` still
+  matches. A leading slash and a slash with spaces around it stay as
+  they are. The `Title` and `Description` GIN indexes are rebuilt at
+  startup. Body
+  text and Tika-extracted text of rows cataloged earlier keep the
+  joined lexeme in `searchable_text` until they are indexed again: run
+  `clearFindAndRebuild()` or `refreshCatalog()` once after upgrading.
+  #308
+
 - A path query with an invalid path now returns no results instead of
   raising `ValueError`. ZCatalog returns no results for such a path, and
   plone.restapi relies on that when `url_to_brain` falls back to a path

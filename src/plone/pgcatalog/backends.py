@@ -37,12 +37,14 @@ log = logging.getLogger(__name__)
 
 _WEIGHTED_TSVECTOR_EXPR = (
     "setweight(to_tsvector('simple'::regconfig, "
-    "COALESCE(%(idx)s::jsonb->>'Title', '')), 'A') || "
+    "pgcatalog_normalize_search_text("
+    "COALESCE(%(idx)s::jsonb->>'Title', ''))), 'A') || "
     "setweight(to_tsvector('simple'::regconfig, "
-    "COALESCE(%(idx)s::jsonb->>'Description', '')), 'B') || "
+    "pgcatalog_normalize_search_text("
+    "COALESCE(%(idx)s::jsonb->>'Description', ''))), 'B') || "
     "setweight(to_tsvector("
     "pgcatalog_lang_to_regconfig(%(idx)s::jsonb->>'Language')"
-    "::regconfig, %(searchable_text)s), 'D')"
+    "::regconfig, pgcatalog_normalize_search_text(%(searchable_text)s)), 'D')"
 )
 
 
@@ -494,7 +496,7 @@ BEGIN
       searchable_text = COALESCE(searchable_text, ''::tsvector) ||
         setweight(to_tsvector(
           pgcatalog_lang_to_regconfig(idx->>'Language')::regconfig,
-          COALESCE(p_text, '')
+          pgcatalog_normalize_search_text(COALESCE(p_text, ''))
         ), 'C'),
 {update_clauses}
     WHERE zoid = p_zoid AND idx IS NOT NULL;

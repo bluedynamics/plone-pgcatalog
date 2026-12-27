@@ -133,7 +133,9 @@ class _TextQueryLexicon:
 
     PostgreSQL splits, stems and filters the words, so an unquoted atom
     stays one word, exactly as ``plainto_tsquery`` received it before.
-    Only a quoted atom is split, into the words of a phrase.  A word
+    A slash between two word characters is split in SQL by
+    ``pgcatalog_normalize_search_text()`` (#308).  Only a quoted atom is
+    split here, into the words of a phrase.  A word
     without a letter or digit, such as the ``"("`` that
     ``munge_search_term`` quotes or a bare ``*``, is ignored the way a
     lexicon ignores a stop word.  A leading ``*`` (suffix glob) has no
@@ -327,7 +329,11 @@ def _render_tsquery(node, configs, drop_stop_words):
             )
     if kind == "LEAF":
         _, function, p_term = node
-        variants = [f"{function}({config}, %({p_term})s)" for config in configs]
+        # Normalize the term in SQL, with the same function as at index time:
+        # words joined by a slash are split before the tsquery constructor
+        # parses them (#308).
+        arg = f"pgcatalog_normalize_search_text(%({p_term})s)"
+        variants = [f"{function}({config}, {arg})" for config in configs]
         expr = "(" + " || ".join(variants) + ")"
         if drop_stop_words and len(variants) > 1:
             stop = " OR ".join(f"numnode({v}) = 0" for v in variants[:-1])
@@ -350,7 +356,9 @@ def build_tsquery_sql(query_val, lang_codes, pname_func, params):
     and rebuilt from the tsquery operators ``&&``, ``||`` and ``!!``.
     Words go through ``plainto_tsquery``, phrases through
     ``phraseto_tsquery`` and prefix globs through ``to_tsquery`` (#226),
-    so the result is one tsquery and still uses the GIN index.
+    so the result is one tsquery and still uses the GIN index.  Every
+    term is first passed through ``pgcatalog_normalize_search_text()``,
+    so words joined by a slash are split exactly as at index time (#308).
 
     Each term is OR-ed over every text search configuration in play, not
     the query as a whole (#298).  ``'simple'`` is always one of them:
@@ -1056,11 +1064,13 @@ class _QueryBuilder:
             # Title / Description / addon ZCTextIndex →
             # tsvector expression on idx JSONB, 'simple' config.
             # Expression matches the GIN index created in schema.py /
-            # _ensure_text_indexes() for index-backed queries.
+            # _ensure_text_indexes() for index-backed queries.  Both sides
+            # normalize slashes between words (#308).
             tsquery_sql = build_tsquery_sql(query_val, [], self._pname, self.params)
             self.clauses.append(
                 f"to_tsvector('simple'::regconfig, "
-                f"COALESCE(idx->>'{idx_key}', '')) "
+                f"pgcatalog_normalize_search_text("
+                f"COALESCE(idx->>'{idx_key}', ''))) "
                 f"@@ {tsquery_sql}"
             )
 

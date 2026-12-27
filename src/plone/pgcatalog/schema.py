@@ -93,6 +93,19 @@ END;
 $$ LANGUAGE plpgsql IMMUTABLE;
 """
 
+CATALOG_SEARCH_TEXT_FUNCTION = """\
+-- Split words joined by a slash before they reach the text search parser (#308).
+-- The default parser classifies "word/word" as one "file" token and stores it
+-- as a single lexeme, so a search for one of its words finds nothing.  A slash
+-- between two word characters becomes a space; a leading slash, a slash with
+-- spaces around it, and "https://" stay untouched.  Used at index time
+-- (to_tsvector) and query time (to_tsquery constructors).
+CREATE OR REPLACE FUNCTION pgcatalog_normalize_search_text(text)
+RETURNS text AS $$
+    SELECT regexp_replace($1, '(?<=\\w)/(?=\\w)', ' ', 'g');
+$$ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE;
+"""
+
 CATALOG_INDEXES = """\
 -- Path column index (for brain SELECT; queries use idx JSONB below)
 CREATE INDEX IF NOT EXISTS idx_os_path
@@ -325,14 +338,20 @@ CREATE INDEX IF NOT EXISTS idx_os_searchable_text
     ON object_state USING gin (searchable_text) WHERE searchable_text IS NOT NULL;
 
 -- GIN expression indexes for ZCTextIndex fields stored in idx JSONB
--- (Title/Description: word-level matching via tsvector, 'simple' config)
+-- (Title/Description: word-level matching via tsvector, 'simple' config).
+-- DROP + CREATE so existing installs adopt the slash-normalizing expression
+-- (#308); CREATE INDEX IF NOT EXISTS alone kept the old expression.
+DROP INDEX IF EXISTS idx_os_cat_title_tsv;
 CREATE INDEX IF NOT EXISTS idx_os_cat_title_tsv
     ON object_state USING gin (
-        to_tsvector('simple'::regconfig, COALESCE(idx->>'Title', ''))
+        to_tsvector('simple'::regconfig,
+            pgcatalog_normalize_search_text(COALESCE(idx->>'Title', '')))
     ) WHERE idx IS NOT NULL;
+DROP INDEX IF EXISTS idx_os_cat_description_tsv;
 CREATE INDEX IF NOT EXISTS idx_os_cat_description_tsv
     ON object_state USING gin (
-        to_tsvector('simple'::regconfig, COALESCE(idx->>'Description', ''))
+        to_tsvector('simple'::regconfig,
+            pgcatalog_normalize_search_text(COALESCE(idx->>'Description', '')))
     ) WHERE idx IS NOT NULL;
 """
 
@@ -499,7 +518,7 @@ BEGIN
       searchable_text = COALESCE(searchable_text, ''::tsvector) ||
         setweight(to_tsvector(
           pgcatalog_lang_to_regconfig(idx->>'Language')::regconfig,
-          COALESCE(p_text, '')
+          pgcatalog_normalize_search_text(COALESCE(p_text, ''))
         ), 'C')
     WHERE zoid = p_zoid AND idx IS NOT NULL;
 END;
@@ -537,6 +556,7 @@ def install_catalog_schema(conn):
     conn.execute(CATALOG_COLUMNS)
     conn.execute(CATALOG_FUNCTIONS)
     conn.execute(CATALOG_LANG_FUNCTION)
+    conn.execute(CATALOG_SEARCH_TEXT_FUNCTION)
     conn.execute(CATALOG_INDEXES)
     conn.execute(RRULE_FUNCTIONS)
     conn.execute(UNDO_QUEUE)

@@ -68,6 +68,37 @@ Returns `'simple'` for unrecognized codes or `NULL` input.
 | `yi` | `yiddish` |
 | (other / `NULL`) | `simple` |
 
+## pgcatalog_normalize_search_text
+
+```sql
+pgcatalog_normalize_search_text(text) -> text
+```
+
+An `IMMUTABLE`, `STRICT`, `PARALLEL SAFE` function that replaces a
+slash between two word characters with a space:
+
+```sql
+regexp_replace(txt, '(?<=\w)/(?=\w)', ' ', 'g')
+```
+
+PostgreSQL's text search parser classifies `word/word` as one `file`
+token and stores it as a single lexeme.
+Splitting the slash before the parser sees the text makes each word
+searchable on its own (#308).
+For example, `Reisepass/Personalausweis und/oder km/h` becomes
+`Reisepass Personalausweis und oder km h`.
+
+A leading slash (`/usr`) and a slash with spaces around it stay
+unchanged.
+A URL such as `https://example.org/de/seite` becomes
+`https://example.org de seite`, so the host name stays a token and the
+path segments are searchable.
+
+The function is used at both index time (Title, Description, body and
+merged extracted text) and query time (tsquery terms and the
+Title/Description expression indexes).
+Returns `NULL` for `NULL` input.
+
 ## pgcatalog_merge_extracted_text (optional)
 
 ```sql
@@ -81,7 +112,8 @@ Created when `PGCATALOG_TIKA_URL` is set.
 The exact implementation depends on the active search backend:
 
 - **TsvectorBackend**: Appends the extracted text as a tsvector at
-  weight `C` to the existing `searchable_text` column.
+  weight `C` to the existing `searchable_text` column, normalized with
+  `pgcatalog_normalize_search_text()`.
   Uses the
   object's `Language` from `idx` to select the appropriate regconfig.
 

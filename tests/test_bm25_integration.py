@@ -118,9 +118,12 @@ def _insert_and_catalog(
             "path = %(path)s",
             "idx = %(idx)s",
             "searchable_text = setweight("
-            "to_tsvector('simple'::regconfig, COALESCE(%(title)s, '')), 'A') || "
-            "setweight(to_tsvector('simple'::regconfig, COALESCE(%(desc)s, '')), 'B') || "
-            "setweight(to_tsvector(%(lang)s::regconfig, COALESCE(%(body)s, '')), 'D')",
+            "to_tsvector('simple'::regconfig, "
+            "pgcatalog_normalize_search_text(COALESCE(%(title)s, ''))), 'A') || "
+            "setweight(to_tsvector('simple'::regconfig, "
+            "pgcatalog_normalize_search_text(COALESCE(%(desc)s, ''))), 'B') || "
+            "setweight(to_tsvector(%(lang)s::regconfig, "
+            "pgcatalog_normalize_search_text(COALESCE(%(body)s, ''))), 'D')",
         ]
         params = {
             "zoid": zoid,

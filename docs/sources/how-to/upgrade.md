@@ -117,6 +117,7 @@ The upgrade steps of these releases run in any case.
 
 | Release | Task |
 |---|---|
+| 1.0.1 | After: words joined by a slash (`word/word`) in content cataloged before 1.0.1 still sit in `searchable_text` as one token. Run `clearFindAndRebuild()` or `refreshCatalog()` once so body and Tika-extracted text are searchable by their parts. Title and Description queries work without a rebuild. #308 |
 | 1.0.0rc4 | Check: users who hold `AccessInactivePortalContent` through a local or group role now see inactive content below that place, as in ZCatalog. |
 | 1.0.0rc5 | Before: give the standalone Tika worker the same `PGCATALOG_TIKA_CONTENT_TYPES` as Zope. Start Zope before the worker or together with it. A new worker exits on the old queue until Zope has migrated it. |
 | 1.0.0rc6 | Before: with Tika, prepare the worker and Tika as described in {ref}`upgrade-tika`. Step 4 queues the extraction of every file it repairs. After: restore extracted text that earlier reindexes dropped, see {ref}`restore-lost-extracted-text`. |

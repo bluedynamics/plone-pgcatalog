@@ -3,6 +3,7 @@
 from plone.pgcatalog.schema import CATALOG_COLUMNS
 from plone.pgcatalog.schema import CATALOG_FUNCTIONS
 from plone.pgcatalog.schema import CATALOG_LANG_FUNCTION
+from plone.pgcatalog.schema import CATALOG_SEARCH_TEXT_FUNCTION
 from plone.pgcatalog.schema import TEXT_EXTRACTION_QUEUE
 from plone.pgcatalog.schema import TSVECTOR_MERGE_FUNCTION
 from plone.pgcatalog.tika_worker import TikaWorker
@@ -40,6 +41,7 @@ def worker_db():
     conn.execute(CATALOG_COLUMNS)
     conn.execute(CATALOG_FUNCTIONS)
     conn.execute(CATALOG_LANG_FUNCTION)
+    conn.execute(CATALOG_SEARCH_TEXT_FUNCTION)
     conn.commit()
     conn.execute(TEXT_EXTRACTION_QUEUE)
     conn.commit()
